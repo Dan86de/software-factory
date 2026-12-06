@@ -11,7 +11,7 @@ A user checks something in a private Herdr lab from Pi, in plain words, and gets
 
 ## Steps
 
-Preconditions: one Pi pane open in the lab.
+Preconditions: open a Pi pane beside `P1`; it starts with no conversation.
 
 - **See it while typing.** Type `/lab` in the Pi pane without pressing Enter.
   The command list under the input shows `→ lab` with `Check something in a private Herdr` (cut off at the pane's width).

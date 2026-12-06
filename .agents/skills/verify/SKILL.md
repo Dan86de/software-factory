@@ -13,8 +13,9 @@ What to check lives in the feature map, [docs/manual/](../../../docs/manual/READ
 
 There is no server to start: `factory-lab verify` starts the product, drives it and stops it in one command.
 
-- Run the **installed** `factory-lab`, never `bin/factory-lab` of the tree you changed: the tree is the product, and the lab copies it.
-  It is on PATH in every shell Pi starts with this package installed; elsewhere it is `bin/factory-lab` in the installed package's folder, which `pi list` shows.
+- Run `factory-lab` from PATH: it is on PATH in every shell Pi starts with this package installed, and elsewhere it is `bin/factory-lab` in the installed package's folder, which `pi list` shows.
+  When the tree you changed is that folder, it is the same file, and that is fine: the run still checks the lab's copy of your tree, not the command that started it.
+- Never check the product by typing `/lab` or `/split` in your own Pi: only what the lab shows counts.
 - Run it from the root of the tree you changed.
   The lab copies that tree's tracked files as they are, uncommitted changes included, and its Pi loads the copy in place of the installed package (the evidence notes `this project is the Pi package software-factory`).
 - The run folder is `.scratch/verify/<run>/` in that tree, where `<run>` is a timestamp and six random characters.
@@ -38,7 +39,8 @@ factory-lab doctor lab-<id>        # one lab, while it runs
 ```
 
 It is read-only.
-Every line must start with `✓` and the last line must read `Ready.`.
+In a terminal every line must start with `✓` and the last line must read `Ready.`.
+Piped, as from an agent's shell, it prints JSON instead: `"ok": true` at the top, and on every finding.
 For one lab it checks that the lab's core and window are up, that its owner process runs, and `build`: that the copy still matches the tree's tracked files.
 A `✗ build` means the tree changed after the copy: start a new run.
 
@@ -49,9 +51,9 @@ factory-lab verify docs/manual/<feature>.md [--model provider/id] [--behind]
 factory-lab verify --check "<what to do and what you should see>"... [--behind]
 ```
 
-- One run per feature file: every step under `## Steps` is a check, and so is `## Behind it`.
+- One run per feature file: every step under `## Steps` is a check, and so is `## Behind it` when the file has one.
 - `--check` runs checks you describe, in order, for anything the manual does not cover yet.
-- `--behind` keeps the lab window from taking focus; use it when a person is working.
+- Always pass `--behind`, so the lab window does not take the person's focus, unless they asked to watch the run.
 - The lab agent uses Pi's default model unless `--model` is given.
 - Handles the lab agent can use: panes by name (`P1` is the shell the lab opens in the copy; panes it opens are `P2`, `P3`; panes a command opens show up under their terminal address, such as `t3`), slash commands, key names (`enter`, `esc`, `up`, `ctrl+u`), and the text the screens show.
 - In the lab's shells, run this tree's command as `bin/factory-lab`: only shells that Pi starts have `factory-lab` on PATH.
@@ -63,7 +65,7 @@ stdout is JSON when piped, text in a terminal; progress goes to stderr.
 
 - Drive the user's real path: type the slash command or the shell command a person would, in a pane of the lab.
 - Capture the action and the state it led to: the lab records every action with the screens after it, and the lab agent takes at least one screenshot.
-- Read side effects back: a `## Behind it` check reads what a step left, such as an evidence file, with a command in a shell pane.
+- Read side effects back: where a feature leaves state, its `## Behind it` check reads it with a command in a shell pane, such as the evidence file a run wrote.
 - Drive every entry point the feature file lists.
 - Fake nothing: the lab runs the real Pi, the real Herdr and real models.
 
