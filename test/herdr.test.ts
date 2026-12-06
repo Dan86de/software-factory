@@ -8,7 +8,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { failure, inFolder, parseJson } from "../extensions/herdr/herdr.ts";
+import { failure, inFolder, listedTerminal, parseJson, withEnv } from "../extensions/herdr/herdr.ts";
 
 test("inFolder starts the program in the folder with the variables, taking paths and values as data", (t) => {
 	const folder = mkdtempSync(join(tmpdir(), "herdr test $(touch nope) '"));
@@ -23,6 +23,26 @@ test("inFolder with no variables runs the program itself", () => {
 	const argv = inFolder("/", ["/bin/pwd"]);
 	assert.ok(!argv.includes("/usr/bin/env"));
 	assert.equal(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout.trim(), "/");
+});
+
+test("withEnv adds variables through env, as data, and leaves a program with none alone", () => {
+	const argv = withEnv(["/bin/sh", "-c", 'printf "%s" "$GREETING"'], { GREETING: "hi; echo $HOME" });
+	assert.equal(argv[0], "/usr/bin/env");
+	assert.equal(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout, "hi; echo $HOME");
+	assert.deepEqual(withEnv(["pi"]), ["pi"]);
+});
+
+test("listedTerminal finds a terminal with a pane in a herdr-app ls listing, with the agents under it", () => {
+	const listing = {
+		spaces: [
+			{ tabs: [{ terminals: [{ terminal: "t1", pane: "p1", sub_agents: [] }] }] },
+			{ tabs: [{ terminals: [{ terminal: "t2", pane: "p2", sub_agents: ["t3"] }, { terminal: "t4", pane: null }] }] },
+		],
+	};
+	assert.deepEqual(listedTerminal(listing, "t2"), { pane: "p2", sub_agents: ["t3"] });
+	assert.equal(listedTerminal(listing, "t3"), undefined);
+	assert.equal(listedTerminal(listing, "t4"), undefined);
+	assert.equal(listedTerminal(undefined, "t1"), undefined);
 });
 
 test("parseJson reads one document, or the last of JSON lines, and nothing else", () => {

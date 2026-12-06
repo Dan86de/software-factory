@@ -4,7 +4,7 @@ What software-factory does, feature by feature, and what you should see at each 
 A person reads it as the package's checklist; the verify skill reads it as the recipe for a check.
 
 software-factory is a Pi package used from Pi running in a pane of Herdr.
-It adds `/lab` and `/split` to Pi, and the `factory-lab` command to the shells Pi starts.
+It adds `/agent`, `/lab` and `/split` to Pi, and the `factory-lab` command to the shells Pi starts.
 
 ## Start from a known state
 
@@ -35,6 +35,7 @@ Only user paths, commands, state and what proves it: no implementation details.
 
 ## Features
 
+- [The /agent command](./agent.md): putting an agent to work in a Herdr pane beside your Pi, from its agent file.
 - [The /lab command](./lab.md): hints, the guide, stopping, and checking something in a private lab from Pi, with the evidence it leaves.
 - [The /split command](./split.md): branching a conversation into a new Pi in a new Herdr pane.
 - [factory-lab](./factory-lab.md): the lab from a shell or an agent: help, the doctor, refusing what is not a feature file, and a verify run with its evidence.

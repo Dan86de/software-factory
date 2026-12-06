@@ -64,7 +64,7 @@ test("Pi loads every extension in the package and each registers its command onc
 		.filter((command) => command.source === "extension" && command.sourceInfo.path.startsWith(ROOT))
 		.map((command) => command.name)
 		.sort();
-	assert.deepEqual(ours, ["lab", "split"]);
+	assert.deepEqual(ours, ["agent", "lab", "split"]);
 });
 
 test("a shell Pi starts finds factory-lab by name, so an agent can run a verify", async () => {
