@@ -56,7 +56,7 @@ Build on these before writing new machinery.
 | Know what it is doing | Pi reports its state to Herdr itself (OSC 7501): `working`, `blocked`, `done`, `error`, `idle` |
 | Wait for it | `hc wait <t>`, `hc wait --children all`, `hc events`; never sleep or poll |
 | Talk to it | `hc send <t> <text>` |
-| Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, then hands it to Main's next prompt with `pi.sendMessage(..., { deliverAs: "nextTurn" })`, never typed into Main |
+| Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, then hands it to Main's next prompt with `pi.sendMessage(..., { deliverAs: "nextTurn" })`, never typed into Main; the same follow hears an agent's `blocked`, `error` and exit, and one that owes a report gets a note and hands over its screen from `hc read` |
 | Read it | `hc read <t>` |
 | Stop it | `hc kill <t>`, then `hc rm <t>`; closing its pane ends it too |
 | Mark it | `hc label <t> k=v`; Herdr's own labels use the `herdr.` prefix, ours use `factory.` |

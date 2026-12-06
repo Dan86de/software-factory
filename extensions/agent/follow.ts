@@ -1,13 +1,14 @@
 /**
  * Main's side of reports: follow `hc events` for this Pi's children and the report documents, read
- * each report that changes, and hand over the note it makes, oldest first. When `hc events` ends,
+ * each report that changes, and the screen of each agent that stopped without one, and hand over
+ * the note it makes, oldest first. When `hc events` ends,
  * as it does when the core restarts, it starts again; the snapshot it starts with catches up on
  * missed reports.
  *
  * Plain Node: no Pi imports.
  */
-import { type Doc, followEvents, type Following, readDoc } from "../herdr/api.ts";
-import { newReportWatch, type Note, noteLine, onEvent, onReport, REPORT_DOC } from "./reports.ts";
+import { type Doc, followEvents, type Following, readDoc, readScreen } from "../herdr/api.ts";
+import { newReportWatch, type Note, noteLine, onEvent, onReport, REPORT_DOC, unreportedNote, type Work } from "./reports.ts";
 
 /** The wait before following again doubles while `hc events` keeps ending, up to a minute. */
 const RESTART_MS = 2_000;
@@ -20,11 +21,20 @@ export interface FollowOptions {
 	env?: NodeJS.ProcessEnv;
 	/** Reads a report document: `readDoc` in that core by default. */
 	read?: (doc: string) => Promise<Doc>;
+	/** Reads an agent's screen: `readScreen` in that core by default. */
+	screen?: (terminal: string) => Promise<string>;
 }
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Follows the reports of `parent`'s agents, calling `onNote` with each new one, until `stop`. */
 export function followReports(parent: string, onNote: (note: Note) => void, options: FollowOptions = {}): Following {
-	const { onTrouble = () => {}, env = process.env, read: readReport = (doc: string) => readDoc(doc, env) } = options;
+	const {
+		onTrouble = () => {},
+		env = process.env,
+		read: readReport = (doc: string) => readDoc(doc, env),
+		screen: readAgentScreen = (terminal: string) => readScreen(terminal, env),
+	} = options;
 	const watch = newReportWatch();
 	let following: Following | undefined;
 	let restart: NodeJS.Timeout | undefined;
@@ -33,28 +43,42 @@ export function followReports(parent: string, onNote: (note: Note) => void, opti
 	// One read at a time, in the order the events came: notes come out oldest first.
 	let reads: Promise<void> = Promise.resolve();
 
+	/** The note `work` makes once read, or undefined when there is none. */
+	const noteFor = async (work: Work): Promise<Note | undefined> => {
+		if (!("doc" in work)) {
+			// A screen that cannot be read still leaves the note: the agent stopped all the same.
+			const screen = await readAgentScreen(work.terminal).then(
+				(text) => ({ text }),
+				(error) => ({ error: message(error) }),
+			);
+			return unreportedNote(work, screen);
+		}
+		let doc: Doc;
+		try {
+			doc = await readReport(work.doc);
+		} catch (error) {
+			if (!stopped) onTrouble(`could not read ${work.doc}: ${message(error)}`);
+			return undefined;
+		}
+		return stopped ? undefined : onReport(watch, work, doc);
+	};
+
 	const start = () => {
 		following = followEvents(
 			["--children-of", parent, "--doc", `${REPORT_DOC}*`],
 			(record) => {
 				wait = RESTART_MS;
-				for (const read of onEvent(watch, record)) {
+				for (const work of onEvent(watch, record)) {
 					reads = reads.then(async () => {
 						// A read queued before `stop` is not made: nobody follows any more.
 						if (stopped) return;
-						let doc: Doc;
+						const note = await noteFor(work);
+						if (!note || stopped) return;
 						try {
-							doc = await readReport(read.doc);
-						} catch (error) {
-							if (!stopped) onTrouble(`could not read ${read.doc}: ${error instanceof Error ? error.message : String(error)}`);
-							return;
-						}
-						const note = stopped ? undefined : onReport(watch, read, doc);
-						try {
-							if (note) onNote(note);
+							onNote(note);
 						} catch (error) {
 							// One failed hand-over must not stop the reports after it.
-							onTrouble(`could not hand over ${noteLine(note!)}: ${error instanceof Error ? error.message : String(error)}`);
+							onTrouble(`could not hand over ${noteLine(note)}: ${message(error)}`);
 						}
 					});
 				}

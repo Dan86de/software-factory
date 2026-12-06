@@ -4,6 +4,7 @@
  * - `hcCall` sends one request through `hc connect`, which speaks hc's JSON-RPC over stdin/stdout.
  * - `readDoc` and `writeDoc` keep a small JSON document in the core, versioned, so a write never
  *   loses another one; every write is an event for those following documents by that name.
+ * - `readScreen` reads what a terminal shows now.
  * - `followEvents` runs `hc events` and hands over each JSON line it prints: a snapshot of the
  *   terminals it follows first, then one event per change.
  *
@@ -66,6 +67,12 @@ export async function writeDoc(name: string, value: unknown, env?: NodeJS.Proces
 			if ((error as { kind?: string }).kind !== "conflict" || attempt === 3) throw error;
 		}
 	}
+}
+
+/** What `terminal` shows on its screen now, without the history above it. */
+export async function readScreen(terminal: string, env?: NodeJS.ProcessEnv): Promise<string> {
+	const result = await hcCall("terminal.read", { terminal }, env);
+	return typeof result?.text === "string" ? result.text : "";
 }
 
 export interface Following {
