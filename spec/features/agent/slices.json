@@ -1,0 +1,186 @@
+{
+  "spec": "spec/features/agent/spec.md",
+  "commit": "f9f9b5cf390714f47385a131f499b31478f436d5",
+  "branch": "agent",
+  "slices": [
+    {
+      "id": "S1",
+      "kind": "prefactor",
+      "title": "Move hc, herdr-app and Pi binary lookup into extensions/herdr/",
+      "behaviours": [],
+      "seam": ".agents/skills/verify/SKILL.md",
+      "blocked_by": [],
+      "autonomy": "afk",
+      "scope": "Create extensions/herdr/ wrapping hc and herdr-app, with Herdr detection and pane.split from extensions/split/herdr.ts, the lab's labEnv-scoped wrappers from extensions/lab/lab.ts, and one currentPiCommand replacing the copies in extensions/split/index.ts and extensions/lab/index.ts, including the PATH, PI_CODING_AGENT_DIR and PI_MANAGED_INSTALL_ROOT env /split passes. /lab and /split move onto it with no change in behaviour. Leaves the lab driver's pi -p spawn in extensions/lab/verify.ts alone, and adds no /agent.",
+      "done": {
+        "automated": [
+          "pnpm check passes with the command list still lab, split",
+          "verify docs/manual/split.md: every check passes as on main",
+          "verify docs/manual/lab.md: every check passes as on main",
+          "verify docs/manual/factory-lab.md: every check passes as on main"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S2",
+      "kind": "feature",
+      "title": "Open a file-defined agent beside Main, working on its task",
+      "behaviours": [2, 4, 5],
+      "seam": "test/checks.test.ts:1",
+      "blocked_by": ["S1"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: a test parses an agent.md with name, description, model, thinking and tools front matter and its body as the job",
+          "pnpm check: a test builds the launcher's pi argv from an agent file and a task: the current Pi's full path, model, thinking, tools, the job with the agent_report line, the report marker env, and the task as the positional message",
+          "pnpm check: test/package.test.ts shows the package's commands as agent, lab, split",
+          "verify docs/manual/agent.md: /agent reviewer <task> opens a pane to the right of Main running the built-in reviewer on its file's model, already working on the task",
+          "verify docs/manual/agent.md: focus stays in Main after the agent opens",
+          "verify docs/manual/agent.md: Herdr's agent list in the lab shows reviewer under Main with its own state"
+        ],
+        "manual": [
+          "Herdr's agent list in the person's own Herdr shows the agent under Main, with working, blocked, done or error state"
+        ]
+      }
+    },
+    {
+      "id": "S3",
+      "kind": "feature",
+      "title": "End agents by /agent stop, closing the pane, or ending Main",
+      "behaviours": [17, 18, 19],
+      "seam": "a private headless hc core in `pnpm check`",
+      "blocked_by": ["S2"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: in a private headless hc core with its own HC_SESSION, /agent stop kills and removes a real agent terminal",
+          "verify docs/manual/agent.md: /agent stop reviewer closes the pane and removes reviewer from Herdr's agent list",
+          "verify docs/manual/agent.md: closing an agent's pane ends the agent",
+          "verify docs/manual/agent.md: ending Main ends its agents"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S4",
+      "kind": "feature",
+      "title": "Show an agent_report as a quiet one-line note in Main",
+      "behaviours": [10, 11, 12, 20],
+      "seam": ".agents/skills/verify/SKILL.md",
+      "blocked_by": ["S2", "S3"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: a reducer test turns a recorded factory.report.<terminal> document event into one note such as `reviewer is done: ...`",
+          "pnpm check: in the private hc core, a document written as a report arrives through hc events --children-of",
+          "pnpm check: Main's Pi has no agent_report tool and no tool to start agents; a Pi started with the report marker has agent_report",
+          "verify docs/manual/agent.md: the reviewer reports while Main is mid-reply, the reply finishes uninterrupted, and a one-line note appears",
+          "verify docs/manual/agent.md: the reviewer reports while a draft sits in Main's editor, the draft is unchanged and nothing is submitted"
+        ],
+        "manual": ["How the report notes read in Main"]
+      }
+    },
+    {
+      "id": "S5",
+      "kind": "feature",
+      "title": "Hand reports to Main's next prompt, oldest first, without starting a turn",
+      "behaviours": [13, 14],
+      "seam": "test/checks.test.ts:1",
+      "blocked_by": ["S4"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: a reducer test turns one report into one next-turn message, and several reports into messages oldest first",
+          "verify docs/manual/agent.md: after a report, Main starts no turn until the person prompts",
+          "verify docs/manual/agent.md: the next prompt's answer shows the model received the report"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S6",
+      "kind": "feature",
+      "title": "Note an agent that stops without reporting",
+      "behaviours": [15],
+      "seam": "test/checks.test.ts:1",
+      "blocked_by": ["S5"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: reducer tests turn blocked, error and exit without a report into a note such as `reviewer stopped without a report: blocked` and a next-turn message with the agent's screen",
+          "verify docs/manual/agent.md: an agent that exits without reporting gives Main the status note, and the next prompt's answer shows the model saw its screen"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S7",
+      "kind": "feature",
+      "title": "Send follow-ups to a running agent and stack a second agent below the first",
+      "behaviours": [3, 16],
+      "seam": ".agents/skills/verify/SKILL.md",
+      "blocked_by": ["S2"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "verify docs/manual/agent.md: a second /agent reviewer <task> reuses the same pane, and the agent's answer shows it kept its context",
+          "verify docs/manual/agent.md: a second agent opens below the first agent's pane, and Main keeps its width"
+        ],
+        "manual": ["The layout with two agents, Main keeping its width"]
+      }
+    },
+    {
+      "id": "S8",
+      "kind": "feature",
+      "title": "Start one-off agents, --work agents and /skill: tasks",
+      "behaviours": [7, 8, 9],
+      "seam": "test/checks.test.ts:1",
+      "blocked_by": ["S2"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: an argv test builds a one-off agent on Main's model with read-only tools and the given job",
+          "pnpm check: an argv test adds write, edit and bash to the agent's tools with --work",
+          "pnpm check: an argv test passes a /skill:<name> task unwrapped as the positional message",
+          "verify docs/manual/agent.md: a one-off /agent Notes <job> starts and reports",
+          "verify docs/manual/agent.md: a task starting with /skill:<name> runs that skill in the agent"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S9",
+      "kind": "feature",
+      "title": "Pick an agent from /agent and let user agents replace built-ins",
+      "behaviours": [1, 6],
+      "seam": "test/checks.test.ts:1",
+      "blocked_by": ["S2"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check: a test lists built-in agents from the package's agents/<name>/agent.md and user agents from ~/.agents/agents/<name>/agent.md, a user agent replacing a built-in of the same name",
+          "verify docs/manual/agent.md: /agent with no arguments shows the agents with their descriptions, and picking one starts it with no task"
+        ],
+        "manual": []
+      }
+    },
+    {
+      "id": "S10",
+      "kind": "feature",
+      "title": "Run the lab's driver as the built-in driver agent in the lab's core",
+      "behaviours": [21],
+      "seam": "`docs/manual/lab.md` and `docs/manual/factory-lab.md`",
+      "blocked_by": ["S2", "S3"],
+      "autonomy": "afk",
+      "done": {
+        "automated": [
+          "pnpm check passes with the driver started through the launcher as agents/driver/agent.md, as an interactive Pi terminal with no pane in the lab's core",
+          "verify docs/manual/lab.md: every check gives the same verdict as on main",
+          "verify docs/manual/factory-lab.md: every check gives the same verdict as on main, run from a shell outside Herdr"
+        ],
+        "manual": []
+      }
+    }
+  ]
+}
