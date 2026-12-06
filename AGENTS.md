@@ -6,6 +6,8 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 ## Layout
 
 - `extensions/<name>/index.ts`: one Pi extension per folder, listed in `package.json` under `pi.extensions`.
+- `bin/`: commands for shells and agents; Pi puts this folder on the PATH of the shells it starts.
+  A command's code lives beside its extension and imports nothing from Pi, so plain Node runs it.
 - `agents/`: built-in agent definitions (planned).
 - `docs/`: architecture and decisions.
 - `test/`: `node --test` files.
@@ -25,6 +27,7 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 
 `pnpm check` runs the typecheck and the tests, and both must pass before a commit.
 The tests start the real `pi`, so they need it on `PATH`.
+A change to the lab is proven by a real run too: `factory-lab verify` on a small project, then read its `evidence.md` and screenshots.
 
 ## Reference sources
 

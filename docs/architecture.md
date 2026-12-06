@@ -119,13 +119,36 @@ These requirements carry over from the retired run-feature skill:
 - An unattended agent settles a question with its own default instead of waiting.
 - Nothing unattended runs on the host without explicit consent.
 
+## The lab as a verify driver
+
+A verify run checks a product the way a user would, and keeps the evidence.
+`/lab <task>` runs one check from Pi; `factory-lab verify` runs the checks of a feature file of the manual from a shell or an agent, and Pi puts `factory-lab` on the PATH of every shell it starts.
+
+- Every step under `## Steps` of `docs/manual/<feature>.md` is a check, and so is `## Behind it`; the rest is context the lab agent reads first.
+- The lab agent marks each check with `lab_check` before acting on it, so each check's evidence holds only its own actions.
+- A check is `pass`, `fail` or `not driven`.
+  `manual` is never the lab's call: the agent that made the change turns a `fail` into `manual` when the change meant it.
+- The run's verdict is the verify skill's: **Done**, **Done, with n not driven**, or **Not done**.
+  `factory-lab verify` exits 0, 3 or 1 for those, and 2 when the lab could not finish.
+- Evidence goes to `<project>/.scratch/verify/<run>/`: `evidence.md`, the screenshots and `transcript.log`.
+  The lab writes it before it stops, so an interrupted run still leaves evidence.
+- `factory-lab doctor` is read-only: it checks herdr-core, the Herdr app, Pi, the model and the project, and with a lab ID that lab's core, window, owner and whether its copy is still the project as it is now.
+
+Known gaps:
+
+- The lab agent still runs as `pi -p`, out of sight.
+  It becomes the built-in `driver` agent, an interactive Pi in an `hc` terminal, with the agent launcher.
+- Typing key by key (`enter: false`) can type letters, digits, space and unshifted symbols only: `hc keys` has no key for shifted symbols or non-ASCII characters.
+  The lab refuses those instead of typing something else; `enter: true` pastes any text.
+
 ## Roadmap
 
-1. Done: this repository, with `/lab` and `/split` moved in unchanged.
-2. One Herdr module: `lab.ts` and `split/herdr.ts` each find and call `hc` and `herdr-app` their own way.
-3. Agent definitions and one launcher; the lab's driver becomes the built-in `driver` agent.
-4. `/agent` on that launcher.
-5. The lab as a verify driver: a headless entry point, `evidence.md` in `.scratch/verify/<run>/` with the verify verdicts, a doctor, and `lab test <agent>` against `expectations.md`.
+1. Done: this repository, with `/lab` and `/split` moved in.
+2. Done: the lab as a verify driver.
+3. Run make-verify on this repository: a verify skill that drives through `factory-lab`, and `docs/manual/` for `/lab` and `/split`.
+4. `/agent`, built through the skills pipeline: agent definitions, one launcher, and the lab's driver as the built-in `driver` agent.
+   One Herdr module for `hc` and `herdr-app` comes with it, where both need it.
+5. `lab test <agent>` against `expectations.md`.
 6. `/factory`.
 
 ## Open decisions
