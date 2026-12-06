@@ -5,12 +5,27 @@
  * with a report already written, t4 is a child of Main that is not an agent. Then the agent
  * `reviewer` starts as t5, reports done, t2 and t4 write report documents too, the reviewer
  * reports stuck, and it is removed.
+ *
+ * A second recording, further down, has agents that stop without a report.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { newReportWatch, noteLine, onEvent, onReport, parseReport, type Read, REPORT_MESSAGE, type ReportWatch, reportMessage } from "../extensions/agent/reports.ts";
+import {
+	newReportWatch,
+	type Note,
+	noteLine,
+	onEvent,
+	onReport,
+	parseReport,
+	type Read,
+	REPORT_MESSAGE,
+	type ReportWatch,
+	reportMessage,
+	type Unreported,
+	unreportedNote,
+} from "../extensions/agent/reports.ts";
 import { ROOT } from "./pi-rpc.ts";
 
 const [snapshot, created, reviewerDone, elsewhere, helper, reviewerStuck, finished, removed] = readFileSync(
@@ -21,21 +36,28 @@ const [snapshot, created, reviewerDone, elsewhere, helper, reviewerStuck, finish
 	.split("\n")
 	.map((line) => JSON.parse(line));
 
+/** `onEvent`, for an event that only asks for report documents to be read. */
+function readsOf(watch: ReportWatch, record: unknown): Read[] {
+	const work = onEvent(watch, record);
+	assert.ok(work.every((item) => "doc" in item), `a stop: ${JSON.stringify(work)}`);
+	return work as Read[];
+}
+
 const DONE = { state: "done", text: "Two findings:\nextensions/a.ts:3 - unused import.\n  extensions/b.ts:9 - no test." };
 const STUCK = { state: "stuck", text: "Which branch should I review?" };
 
 /** Main after the snapshot and the reviewer's start, with the old report of `notes` read quietly. */
 function following(): ReportWatch {
 	const reports = newReportWatch();
-	for (const read of onEvent(reports, snapshot)) onReport(reports, read, { value: { state: "done", text: "old" }, version: 1 });
-	onEvent(reports, created);
+	for (const read of readsOf(reports, snapshot)) onReport(reports, read, { value: { state: "done", text: "old" }, version: 1 });
+	readsOf(reports, created);
 	return reports;
 }
 
 test("a report document event of Main's agent becomes one note, `reviewer is done: ...`", () => {
 	const reports = following();
 
-	const reads = onEvent(reports, reviewerDone);
+	const reads = readsOf(reports, reviewerDone);
 	assert.deepEqual(reads, [{ terminal: "t5", doc: "factory.report.t5", quiet: false }]);
 
 	const note = onReport(reports, reads[0], { value: DONE, version: 1 });
@@ -45,15 +67,15 @@ test("a report document event of Main's agent becomes one note, `reviewer is don
 
 test("a stuck report says so", () => {
 	const reports = following();
-	onReport(reports, onEvent(reports, reviewerDone)[0], { value: DONE, version: 1 });
+	onReport(reports, readsOf(reports, reviewerDone)[0], { value: DONE, version: 1 });
 
-	const note = onReport(reports, onEvent(reports, reviewerStuck)[0], { value: STUCK, version: 2 });
+	const note = onReport(reports, readsOf(reports, reviewerStuck)[0], { value: STUCK, version: 2 });
 	assert.equal(noteLine(note!), "reviewer is stuck: Which branch should I review?");
 });
 
 test("the snapshot reads Main's agents' reports quietly, so a report Main already had is not shown again", () => {
 	const reports = newReportWatch();
-	const reads = onEvent(reports, snapshot);
+	const reads = readsOf(reports, snapshot);
 	assert.deepEqual(reads, [{ terminal: "t3", doc: "factory.report.t3", quiet: true }]);
 	assert.equal(onReport(reports, reads[0], { value: { state: "done", text: "old" }, version: 1 }), undefined);
 	assert.deepEqual([...reports.agents], [["t3", "notes"]], "t4 is Main's child but not an agent");
@@ -63,7 +85,7 @@ test("a snapshot after missed events shows a report that came in the gap, and on
 	const reports = following();
 	const later = { ...snapshot, terminals: [...snapshot.terminals, created.params.data] };
 
-	const reads = onEvent(reports, later);
+	const reads = readsOf(reports, later);
 	assert.ok(reads.every((read: Read) => !read.quiet));
 	const t5 = reads.find((read: Read) => read.terminal === "t5")!;
 	assert.equal(onReport(reports, t5, { value: DONE, version: 1 })?.agent, "reviewer");
@@ -74,11 +96,11 @@ test("a snapshot after missed events shows a report that came in the gap, and on
 
 test("a report written while the snapshot's quiet read was out is shown once, not passed over", () => {
 	const reports = newReportWatch();
-	const [quiet] = onEvent(reports, snapshot);
+	const [quiet] = readsOf(reports, snapshot);
 	assert.equal(quiet.quiet, true);
 	// notes (t3) reports again after Main followed: its doc event announces version 2 before the quiet read returns it.
 	const event = { ...reviewerDone, params: { ...reviewerDone.params, data: { name: "factory.report.t3", version: 2 } } };
-	const [announced] = onEvent(reports, event);
+	const [announced] = readsOf(reports, event);
 
 	assert.equal(onReport(reports, quiet, { value: STUCK, version: 2 })?.state, "stuck", "the quiet read passed over a new report");
 	assert.equal(onReport(reports, announced, { value: STUCK, version: 2 }), undefined, "the same report shown twice");
@@ -86,24 +108,24 @@ test("a report written while the snapshot's quiet read was out is shown once, no
 
 test("reports of terminals that are not Main's agents are not read", () => {
 	const reports = following();
-	assert.deepEqual(onEvent(reports, elsewhere), [], "t2 is not Main's child");
-	assert.deepEqual(onEvent(reports, helper), [], "t4 is Main's child but not an agent");
+	assert.deepEqual(readsOf(reports, elsewhere), [], "t2 is not Main's child");
+	assert.deepEqual(readsOf(reports, helper), [], "t4 is Main's child but not an agent");
 });
 
 test("an older version read after a newer one is not shown", () => {
 	const reports = following();
-	const first = onEvent(reports, reviewerDone)[0];
-	const second = onEvent(reports, reviewerStuck)[0];
+	const first = readsOf(reports, reviewerDone)[0];
+	const second = readsOf(reports, reviewerStuck)[0];
 	assert.equal(onReport(reports, second, { value: STUCK, version: 2 })?.state, "stuck");
 	assert.equal(onReport(reports, first, { value: DONE, version: 1 }), undefined);
 });
 
 test("a removed agent is forgotten, and its finish alone makes no note", () => {
 	const reports = following();
-	assert.deepEqual(onEvent(reports, finished), []);
-	assert.deepEqual(onEvent(reports, removed), []);
+	assert.deepEqual(readsOf(reports, finished), []);
+	assert.deepEqual(readsOf(reports, removed), []);
 	assert.equal(reports.agents.has("t5"), false);
-	assert.deepEqual(onEvent(reports, reviewerDone), []);
+	assert.deepEqual(readsOf(reports, reviewerDone), []);
 });
 
 test("only a document an agent_report wrote is a report", () => {
@@ -117,7 +139,7 @@ test("only a document an agent_report wrote is a report", () => {
 
 test("one report becomes one message for Main's next prompt, hidden, saying who reported", () => {
 	const reports = following();
-	const note = onReport(reports, onEvent(reports, reviewerDone)[0], { value: DONE, version: 1 })!;
+	const note = onReport(reports, readsOf(reports, reviewerDone)[0], { value: DONE, version: 1 })!;
 
 	assert.deepEqual(reportMessage(note), {
 		customType: REPORT_MESSAGE,
@@ -129,7 +151,7 @@ test("one report becomes one message for Main's next prompt, hidden, saying who 
 
 test("several reports become one message each", () => {
 	const reports = following();
-	const reads = [reviewerDone, elsewhere, helper, reviewerStuck].flatMap((record) => onEvent(reports, record));
+	const reads = [reviewerDone, elsewhere, helper, reviewerStuck].flatMap((record) => readsOf(reports, record));
 	const docs = [
 		{ value: DONE, version: 1 },
 		{ value: STUCK, version: 2 },
@@ -139,4 +161,85 @@ test("several reports become one message each", () => {
 	assert.equal(messages.length, 2);
 	assert.match(messages[0], /^Report from reviewer, .* it is done:\n\nTwo findings:/);
 	assert.match(messages[1], /^Report from reviewer, .* it is stuck and needs the person:\n\nWhich branch should I review\?$/);
+});
+
+/**
+ * A second recording, of agents that stop. Main is t1 and follows from the start. Each child is an
+ * agent named for what it does: `blocker` (t2) works, then goes blocked on a permission dialog;
+ * `failer` (t3) works, then errors; `quitter` (t4) works and exits with code 3; `reporter` (t5)
+ * works, reports and exits; `killed` (t6) works and is killed, as `/agent stop` kills.
+ */
+const stopEvents = readFileSync(join(ROOT, "test", "fixtures", "stop-events.jsonl"), "utf8")
+	.trim()
+	.split("\n")
+	.map((line) => JSON.parse(line));
+
+const stopsOf = (watch: ReportWatch, records: unknown[]) => records.flatMap((record) => onEvent(watch, record)).filter((work): work is Unreported => !("doc" in work));
+
+const status = (terminal: string, state: string | null) => ({ method: "event", params: { type: "status", terminal, data: { status: state && { app: "pi", state } } } });
+const exited = (terminal: string) => ({ method: "event", params: { type: "finished", terminal, data: { reason: "exited", exit_code: 0 } } });
+
+test("an agent that goes blocked, errors or exits without a report stops; one that reported or was killed does not", () => {
+	const watch = newReportWatch();
+	assert.deepEqual(stopsOf(watch, stopEvents), [
+		{ terminal: "t2", agent: "blocker", why: "blocked (Allow bash: rm -rf build?)" },
+		{ terminal: "t3", agent: "failer", why: "error (429 rate limited)" },
+		{ terminal: "t4", agent: "quitter", why: "exited with code 3" },
+	]);
+});
+
+test("a stopped agent's note says so, and its message hands Main's model its screen", () => {
+	const [, , quitter] = stopsOf(newReportWatch(), stopEvents);
+	const note = unreportedNote(quitter, { text: "Reading extensions/a.ts\n\n\n" });
+	assert.deepEqual(note, { agent: "quitter", terminal: "t4", state: "stopped", text: "exited with code 3", screen: { text: "Reading extensions/a.ts" } });
+	assert.equal(noteLine(note), "quitter stopped without a report: exited with code 3");
+
+	const message = reportMessage(note);
+	assert.equal(message.customType, REPORT_MESSAGE);
+	assert.equal(message.display, false);
+	assert.equal(
+		message.content,
+		"No report from quitter, an agent the person started with /agent beside you (terminal t4): it stopped without a report: exited with code 3. Its screen:\n\nReading extensions/a.ts",
+	);
+});
+
+test("a stopped agent whose screen could not be read still makes its note and message", () => {
+	const [blocker] = stopsOf(newReportWatch(), stopEvents);
+	const note: Note = unreportedNote(blocker, { error: "hc terminal.read: not_found" });
+	assert.equal(noteLine(note), "blocker stopped without a report: blocked (Allow bash: rm -rf build?)");
+	assert.match(reportMessage(note).content, /Its screen:\n\n\(its screen could not be read: hc terminal\.read: not_found\)$/);
+});
+
+test("an agent stops once per piece of work: working again after it stopped, it owes a report again", () => {
+	const watch = newReportWatch();
+	const created = stopEvents.slice(0, 2);
+	assert.equal(stopsOf(watch, [...created, status("t2", "blocked"), status("t2", "error")]).length, 1, "blocked, then error, without working between");
+	assert.deepEqual(
+		stopsOf(watch, [status("t2", "working"), exited("t2")]).map((stop) => stop.why),
+		["exited"],
+	);
+});
+
+test("an agent that reported owes nothing until it works again", () => {
+	const watch = newReportWatch();
+	const report = { method: "event", params: { type: "doc", data: { name: "factory.report.t2", version: 1 } } };
+	assert.deepEqual(stopsOf(watch, [...stopEvents.slice(0, 2), status("t2", "working"), report, status("t2", "blocked")]), []);
+	assert.equal(stopsOf(watch, [status("t2", "working"), status("t2", "blocked")]).length, 1);
+});
+
+test("at the start, an agent already stopped is not news, and one at work owes a report", () => {
+	const watch = newReportWatch();
+	const agent = (address: string, name: string, state: string) => ({ address, labels: { "factory.agent": name }, state: "live", status: { app: "pi", state } });
+	assert.deepEqual(stopsOf(watch, [{ terminals: [agent("t2", "blocker", "blocked"), agent("t3", "worker", "working")] }]), []);
+	assert.deepEqual(
+		stopsOf(watch, [exited("t2"), exited("t3")]).map((stop) => stop.agent),
+		["worker"],
+	);
+});
+
+test("a snapshot after missed events stops an agent that went blocked in the gap", () => {
+	const watch = newReportWatch();
+	stopsOf(watch, stopEvents.slice(0, 2));
+	const later = { terminals: [{ ...stopEvents[1].params.data, status: { app: "pi", state: "blocked" } }] };
+	assert.deepEqual(stopsOf(watch, [later]), [{ terminal: "t2", agent: "blocker", why: "blocked" }]);
 });

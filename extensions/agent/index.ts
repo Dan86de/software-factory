@@ -12,7 +12,8 @@
  * An agent reports with its `agent_report` tool, which only Pis the launcher started have. Each
  * report shows here as a one-line note in the conversation at once, and reaches the model with the
  * person's next prompt, oldest report first: it interrupts no reply, leaves the editor alone and
- * starts nothing.
+ * starts nothing. An agent that goes blocked, errors or exits without reporting makes a note such
+ * as `reviewer stopped without a report: blocked` the same way, and its screen reaches the model.
  *
  * Usage: /agent <name> [task] | /agent stop <name>
  */
@@ -45,7 +46,10 @@ function parseArgs(raw: string): Args | undefined {
 /** The custom entry a report note is: in the conversation, never in the model's context. */
 const NOTE_ENTRY = "agent-report";
 
-/** A note on one line, cut to the pane's width; expanded (ctrl+o), the report's whole text. */
+/**
+ * A note on one line, cut to the pane's width; expanded (ctrl+o), the report's whole text. A
+ * stopped agent's screen is for the model only: drawn at the agent's width, it would bury the note.
+ */
 function noteView(note: Note, expanded: boolean, theme: Theme): Component {
 	const { agent, status, text, line } = noteParts(note);
 	const head = `${theme.fg("accent", agent)} ${theme.fg("muted", status)}`;

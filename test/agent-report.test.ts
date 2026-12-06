@@ -10,7 +10,7 @@ import { followReports } from "../extensions/agent/follow.ts";
 import { BUILT_IN_AGENTS, findAgent } from "../extensions/agent/agents.ts";
 import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "../extensions/agent/launch.ts";
 import { type Note, reportDoc } from "../extensions/agent/reports.ts";
-import { readDoc, writeDoc } from "../extensions/herdr/api.ts";
+import { readDoc, readScreen, writeDoc } from "../extensions/herdr/api.ts";
 import { childRunArgs } from "../extensions/herdr/child.ts";
 import { type HcCore, startCore } from "./hc-core.ts";
 import { PROBE_NOTE } from "./fixtures/model-probe/index.ts";
@@ -28,10 +28,14 @@ before(() => {
 
 after(() => core?.stop());
 
-/** A child of Main started as /agent starts one, running `sleep` in place of Pi. */
-function startAgent(name: string): string {
-	return core.hc(childRunArgs({ name, cwd: "/", argv: ["sleep", "600"], env: {}, labels: agentLabels(name) }, main)).address;
+/** A child of Main started as /agent starts one, running `sleep`, or `argv`, in place of Pi. */
+function startAgent(name: string, argv = ["sleep", "600"]): string {
+	return core.hc(childRunArgs({ name, cwd: "/", argv, env: {}, labels: agentLabels(name) }, main)).address;
 }
+
+/** A shell command that reports a program status as Pi does (OSC 7501), `message` base64 as Pi sends it. */
+const programStatus = (state: string, message?: string) =>
+	`printf '\\033]7501;state=${state}:app=pi${message ? `:msg=${Buffer.from(message).toString("base64")}` : ""}\\033\\\\'`;
 
 function endAgent(terminal: string) {
 	core.hc(["kill", terminal]);
@@ -86,7 +90,7 @@ test("a document written as an agent's report arrives through hc events --childr
 
 test("reports of several agents reach Main in the order they were written", async () => {
 	const notes: Note[] = [];
-	const agents = ["warm", "a", "b", "slow"].map(startAgent);
+	const agents = ["warm", "a", "b", "slow"].map((name) => startAgent(name));
 	// The first report written, slow's, is the slowest to read, as a busy core can make it: the notes still come out in order.
 	const read = async (doc: string) => {
 		if (doc === reportDoc(agents[3])) await new Promise((resolve) => setTimeout(resolve, 500));
@@ -109,6 +113,81 @@ test("reports of several agents reach Main in the order they were written", asyn
 		agents.forEach(endAgent);
 	} finally {
 		following.stop();
+	}
+});
+
+test("an agent that goes blocked or exits without a report reaches Main as a note with its screen; one killed makes none", async () => {
+	const notes: Note[] = [];
+	const lost: string[] = [];
+	// A screen that cannot be read, as when the terminal is gone by then, still leaves the note.
+	const screen = (terminal: string) => (lost.includes(terminal) ? Promise.reject(new Error("not_found")) : readScreen(terminal, core.env));
+	const following = followReports(main, (note) => notes.push(note), { env: core.env, screen });
+	const waitFor = async (count: number) => {
+		for (const deadline = Date.now() + WAIT_MS; notes.length < count && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 100));
+	};
+	try {
+		// Main hears its agents once a report gets through; only then do the others start.
+		const warm = startAgent("warm");
+		await reportUntil(warm, { state: "done", text: "warm-up" }, () => notes[0]);
+		notes.length = 0;
+		const blocker = startAgent("blocker", ["sh", "-c", `${programStatus("working")}; echo 'Allow bash: rm -rf build?'; sleep 0.5; ${programStatus("blocked", "Allow bash?")}; sleep 600`]);
+		const quitter = startAgent("quitter", ["sh", "-c", `${programStatus("working")}; echo 'Reading extensions/a.ts'; sleep 1; exit 2`]);
+		const vanished = startAgent("vanished", ["sh", "-c", `${programStatus("working")}; sleep 1; exit 1`]);
+		lost.push(vanished);
+
+		await waitFor(3);
+		assert.deepEqual(
+			[...notes].sort((a, b) => a.agent.localeCompare(b.agent)),
+			[
+				{ agent: "blocker", terminal: blocker, state: "stopped", text: "blocked (Allow bash?)", screen: { text: "Allow bash: rm -rf build?" } },
+				{ agent: "quitter", terminal: quitter, state: "stopped", text: "exited with code 2", screen: { text: "Reading extensions/a.ts" } },
+				{ agent: "vanished", terminal: vanished, state: "stopped", text: "exited with code 1", screen: { error: "not_found" } },
+			],
+		);
+
+		// Killed at work, as /agent stop kills it; the agent that exits after it shows its note came through.
+		const busy = startAgent("busy", ["sh", "-c", `${programStatus("working")}; sleep 600`]);
+		endAgent(busy);
+		const after = startAgent("after", ["sh", "-c", `${programStatus("working")}; exit 4`]);
+		await waitFor(4);
+		assert.deepEqual(
+			notes.slice(3).map((note) => note.agent),
+			["after"],
+			"killing an agent made a note",
+		);
+		[warm, blocker, quitter, vanished, after].forEach(endAgent);
+	} finally {
+		following.stop();
+	}
+});
+
+test("an agent that stopped without a report reaches Main's model with the next prompt, with its screen", async () => {
+	const pi = startPi({ ...core.env, HC_TERMINAL_ID: main }, ["-e", join(ROOT, "test", "fixtures", "model-probe"), "--model", "probe/probe"]);
+	const entries = async () => (await pi.send<{ entries: any[] }>({ type: "get_entries" })).entries.filter((e) => e.type === "custom" && e.customType === "agent-report");
+	try {
+		await pi.send({ type: "set_auto_retry", enabled: false });
+		const warm = startAgent("warm");
+		await reportUntil(warm, { state: "done", text: "warm-up" }, async () => ((await entries()).length ? true : undefined));
+		const quitter = startAgent("quitter", ["sh", "-c", `${programStatus("working")}; echo 'Half way through extensions/a.ts'; sleep 1; exit 2`]);
+		let stop: any;
+		for (const deadline = Date.now() + WAIT_MS; !stop && Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100)))
+			stop = (await entries()).find((e) => e.data.state === "stopped");
+		assert.ok(stop, "no note for the agent that stopped");
+		assert.equal(stop.data.text, "exited with code 2");
+
+		const note = pi.next((record) => record.type === "extension_ui_request" && String(record.message).startsWith(PROBE_NOTE));
+		const ended = pi.next((record) => record.type === "agent_end");
+		await pi.send({ type: "prompt", message: "What happened?" });
+		const messages = JSON.parse(String((await note).message).slice(PROBE_NOTE.length)) as { role: string; text: string }[];
+		await ended;
+		assert.equal(
+			messages.at(-1)?.text,
+			`No report from quitter, an agent the person started with /agent beside you (terminal ${quitter}): it stopped without a report: exited with code 2. Its screen:\n\nHalf way through extensions/a.ts`,
+		);
+		endAgent(warm);
+		core.hc(["rm", quitter]);
+	} finally {
+		pi.close();
 	}
 });
 
