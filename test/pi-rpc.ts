@@ -23,10 +23,10 @@ export interface PiRpc {
 	close(): void;
 }
 
-/** Starts `pi --mode rpc` with only this package, in a fresh folder, with `env` as its whole environment. */
-export function startPi(env: NodeJS.ProcessEnv = process.env): PiRpc {
+/** Starts `pi --mode rpc` with only this package and `args`, in a fresh folder, with `env` as its whole environment. */
+export function startPi(env: NodeJS.ProcessEnv = process.env, args: string[] = []): PiRpc {
 	const cwd = mkdtempSync(join(tmpdir(), "software-factory-test-"));
-	const child: ChildProcessWithoutNullStreams = spawn("pi", ["--mode", "rpc", "--no-extensions", "--no-session", "-e", ROOT], {
+	const child: ChildProcessWithoutNullStreams = spawn("pi", ["--mode", "rpc", "--no-extensions", "--no-session", "-e", ROOT, ...args], {
 		cwd,
 		env,
 		stdio: ["pipe", "pipe", "pipe"],

@@ -1,0 +1,33 @@
+# Reports from an agent
+
+An agent the user put to work with `/agent` tells them when it is done or stuck: its report shows in their Pi as a quiet one-line note, such as `reviewer is done: …`, the moment it arrives.
+A report never interrupts a reply in progress, never touches what the user is typing, and never starts a turn.
+
+## Entry points
+
+- An agent started with `/agent <name> <task>` calls its `agent_report` tool when it is done or stuck; only Pis that `/agent` started have that tool.
+- The note shows in the Pi that started the agent.
+
+## Steps
+
+Preconditions: open a Pi pane beside `P1`; it is the user's Pi, "Main".
+
+- **A report while Main is idle.** In the Pi pane, run `/agent reviewer Run the bash command sleep 20, then call agent_report with state done and the text slept.`
+  The Pi pane prints `reviewer opened beside this pane as t<n>; it is working on your task.`, and once the reviewer is done, a one-line note `reviewer is done: slept` appears below that line.
+  Then run `/agent stop reviewer`; the Pi pane prints `reviewer stopped.`
+- **A report while Main replies.** Type `Run the bash command sleep 60, then reply with the single word finished.` in the Pi pane without pressing `enter`.
+  Then, in one key press call, press `enter`, `up`, `up`, `up` and `enter`: the first `enter` starts Main's turn, the three `up`s recall the `/agent reviewer Run the bash command sleep 20, …` command, and the last `enter` starts the reviewer while Main works.
+  In the Pi pane's conversation, a new `reviewer opened beside this pane` line and then the note `reviewer is done: slept` appear after Main's `sleep 60` command and before its answer.
+  Main's turn goes on without an error and answers `finished`.
+- **A report while a draft waits.** In the Pi pane, run `/agent stop reviewer`, then press `up` until the editor shows the `/agent reviewer Run the bash command sleep 20, …` command.
+  Then, in one key press call, press `enter`, then `m`, `y`, `space`, `d`, `r`, `a`, `f` and `t`: the reviewer starts, and `my draft` sits in the editor while it works.
+  A new `reviewer opened beside this pane` line and then the note `reviewer is done: slept` appear in the Pi pane's conversation, above the editor.
+  The editor still holds exactly `my draft`, and no new message or answer appears in the Pi pane.
+- **Only agents can report.** In the Pi pane, clear the editor with `ctrl+u`, then send `List the names of every tool you can call, comma-separated, and nothing else.`
+  The answer lists tools such as `read` and `bash`, and none of them is `agent_report` or a tool that starts agents.
+
+## Gotchas
+
+- The lab waits for every working agent before its next action, so a report and a reply overlap only when one key press call starts both, as the steps do.
+- The note is cut to the pane's width with `…`; `ctrl+o` expands it to the report's whole text.
+- An agent reports when its model calls `agent_report`, a few seconds after its last command ends.
