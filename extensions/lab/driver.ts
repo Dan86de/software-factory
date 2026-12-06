@@ -7,7 +7,9 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { type DriverOutcome, outcomeProblems } from "./checks.ts";
 import {
+	beginCheck,
 	closePane,
 	isLabId,
 	openPane,
@@ -17,12 +19,8 @@ import {
 	screenshot,
 	typeInPane,
 	updateRun,
-	type Verdict,
 	wasCaptured,
-	writeReport,
 } from "./lab.ts";
-
-export const DRIVER_TOOLS = ["lab_open", "lab_type", "lab_keys", "lab_read", "lab_shot", "lab_close", "lab_report"];
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
@@ -60,7 +58,7 @@ export default function (pi: ExtensionAPI) {
 		name: "lab_type",
 		label: "Lab · type",
 		description:
-			"Type text into a pane. enter (default true) submits it; enter false types it key by key and leaves it in the input, to see what appears while typing (a menu, a hint). Waits until the screens stop changing, then returns every pane's screen.",
+			"Type text into a pane. enter (default true) pastes any text and submits it; enter false types it key by key and leaves it in the input, to see what appears while typing (a menu, a hint): only letters, digits, space and - = [ ] \\ ; ' , . / ` can be typed that way. Waits until the screens stop changing, then returns every pane's screen.",
 		parameters: Type.Object({
 			pane: Type.String({ description: "P1, P2… or a terminal address such as t5" }),
 			text: Type.String({ minLength: 1, maxLength: 4000 }),
@@ -126,41 +124,49 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "lab_check",
+		label: "Lab · start a check",
+		description:
+			"Start check n. Every action after this, until the next lab_check, is that check's evidence. Call it before the first action of each check, in order. Returns the check and every pane's screen.",
+		parameters: Type.Object({ check: Type.Integer({ minimum: 1 }) }),
+		async execute(_call, params) {
+			return text(await serial(() => beginCheck(lab(), params.check)));
+		},
+	});
+
+	pi.registerTool({
 		name: "lab_report",
 		label: "Lab · report",
 		description:
-			"Finish: one finding per thing you tried (tried, expected, saw, pass or fail). Every finding quotes a screen the lab returned to you, copied exactly, from the moment it shows; shot adds the number of a screenshot that also shows it. Needs at least one screenshot. The lab then writes the report and closes itself. Stop after this.",
+			'Finish: exactly one result per check. pass: the product did what the check says. fail: it did not; the note says what was seen instead. not driven: the check needs something the lab cannot reach; the note names it. A pass or fail quotes a screen the lab returned to you, copied exactly, from the moment it shows; shot adds a screenshot that also shows it. Needs at least one screenshot. The lab then writes the evidence and closes itself. Stop after this.',
 		parameters: Type.Object({
-			result: Type.Union([Type.Literal("pass"), Type.Literal("fail"), Type.Literal("unclear")]),
-			summary: Type.String({ minLength: 1, maxLength: 1200, description: "Two or three sentences: what was tried and what happened." }),
-			findings: Type.Array(
+			summary: Type.String({ minLength: 1, maxLength: 1200, description: "Two or three sentences: what was checked and what happened." }),
+			results: Type.Array(
 				Type.Object({
-					tried: Type.String({ minLength: 1, maxLength: 400 }),
-					expected: Type.String({ minLength: 1, maxLength: 400 }),
-					saw: Type.String({ minLength: 1, maxLength: 600 }),
-					verdict: Type.Union([Type.Literal("pass"), Type.Literal("fail")]),
-					quote: Type.String({ minLength: 1, maxLength: 400, description: "Copied exactly from a screen a tool returned" }),
+					check: Type.Integer({ minimum: 1 }),
+					verdict: Type.Union([Type.Literal("pass"), Type.Literal("fail"), Type.Literal("not driven")]),
+					note: Type.String({ minLength: 1, maxLength: 600 }),
+					quote: Type.Optional(Type.String({ minLength: 1, maxLength: 400, description: "Copied exactly from a screen a tool returned" })),
 					shot: Type.Optional(Type.Integer({ minimum: 1, description: "A screenshot that also shows it" })),
 				}),
-				{ minItems: 1, maxItems: 20 },
+				{ minItems: 1, maxItems: 50 },
 			),
 		}),
 		async execute(_call, params) {
 			await serial(() => undefined); // after every action already asked for
 			const id = lab();
 			const record = readRun(id)!;
-			if (record.shots.length === 0) throw new Error("Take a screenshot with lab_shot before reporting.");
-			const problems: string[] = [];
-			params.findings.forEach((f, i) => {
-				// Schema-checked arguments: the trust boundary where a model's evidence is checked against what the lab captured.
-				if (!wasCaptured(id, f.quote)) problems.push(`finding ${i + 1}: the quote is not on any screen the lab captured; copy it exactly`);
-				if (f.shot && f.shot > record.shots.length) problems.push(`finding ${i + 1}: there is no screenshot ${f.shot}`);
-			});
+			const outcome: DriverOutcome = { summary: params.summary, results: params.results };
+			// Schema-checked arguments: the trust boundary where a model's evidence is checked against the plan and what the lab captured.
+			const problems = outcomeProblems(record.plan, outcome, record.shots.length);
+			const driven = params.results.some((r) => r.verdict !== "not driven");
+			if (driven && record.shots.length === 0) problems.push("take a screenshot with lab_shot before reporting");
+			for (const r of params.results) {
+				if (r.quote && !wasCaptured(id, r.quote)) problems.push(`check ${r.check}: the quote is not on any screen the lab captured; copy it exactly`);
+			}
 			if (problems.length) throw new Error(`Report not accepted:\n${problems.join("\n")}`);
-			const verdict: Verdict = { result: params.result, summary: params.summary, findings: params.findings };
-			const report = writeReport(id, verdict);
-			updateRun(id, { report, result: params.result, summary: params.summary });
-			return text(`Report written: ${report}. Done: stop now.`);
+			updateRun(id, { outcome });
+			return text("Report accepted. The lab writes the evidence and closes. Stop now.");
 		},
 	});
 }

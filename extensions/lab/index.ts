@@ -1,48 +1,34 @@
 /**
- * /lab - try something in a private Herdr lab, then report and clean up.
+ * /lab - check something in a private Herdr lab, keep the evidence, then clean up.
  *
  * 1. Launch "Herdr Lab": a renamed copy of Herdr on its own core and app home.
  * 2. Give it its own Pi profile, linked to your model logins, and a fresh copy of this
  *    project's tracked files.
  * 3. A lab agent in the background drives it through hc: it types and presses keys in its panes.
  * 4. It reads the pane text back and screenshots the window, and judges only from those.
- * 5. The report of what was typed and what appeared is written, then the lab stops: its window
+ * 5. The evidence goes to .scratch/verify/<run>/ in the project, then the lab stops: its window
  *    closes, its core stops and the scratch copy is deleted. The result shows up here.
+ *
+ * A /lab task is a verify run with one check; `factory-lab verify` (bin/) runs the checks of a
+ * feature file the same way, from a shell or an agent. This extension puts that command on the
+ * PATH of the shells Pi starts.
  *
  * Your everyday Herdr, its core and your Pi profile are never addressed.
  *
  * Usage: /lab [--behind] <what to try> | /lab stop | /lab --help
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { DRIVER_TOOLS } from "./driver.ts";
-import {
-	appendTeardown,
-	coreUp,
-	findExecutable,
-	isLabId,
-	labEnv,
-	listLabs,
-	type LogEntry,
-	projectOf,
-	readLog,
-	readRun,
-	runDir,
-	screens,
-	startLab,
-	stopLab,
-	writeReport,
-} from "./lab.ts";
+import { type CheckVerdict, planFromTask, type RunVerdict } from "./checks.ts";
+import { findExecutable, isLabId, listLabs, projectOf, stopLab } from "./lab.ts";
+import { startVerify, type VerifyHandle, type VerifyOutcome } from "./verify.ts";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const REPORT_TYPE = "lab-report";
+const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin");
+const RESULT_TYPE = "lab-result";
 const HELP_FLAGS = new Set(["--help", "-h"]);
-/** A lab agent that is still going after this long is stopped, and the lab reports what it saw so far. */
-const DRIVER_LIMIT_MS = 20 * 60_000;
 
 /** Parsed `/lab [--behind] <what to try>` or `/lab stop`. */
 type LabArgs = { kind: "help" } | { kind: "stop" } | { kind: "try"; behind: boolean; task: string };
@@ -79,7 +65,7 @@ function helpText(theme: Theme): string {
 	const row = (left: string, right: string, width: number) => `  ${cmd(left.padEnd(width))}  ${body(right)}`;
 
 	return [
-		`${title("/lab")}${body(" - try something in a private Herdr lab, then report and clean up")}`,
+		`${title("/lab")}${body(" - check something in a private Herdr lab, keep the evidence, clean up")}`,
 		"",
 		heading("Usage"),
 		`  ${cmd("/lab [--behind] <what to try>")}`,
@@ -104,10 +90,11 @@ function helpText(theme: Theme): string {
 		body("  3. A lab agent in the background drives it through hc: it opens panes, types"),
 		body("     and presses keys. It has no file, shell or web tools of its own."),
 		body("  4. It reads the pane text back and screenshots the window, and judges only from"),
-		body("     those: every finding quotes a screen the lab captured, or cites a screenshot."),
-		body("  5. The report (what was typed, what appeared, the findings, the screenshots) is"),
-		body("     saved in ~/.lab/reports/<project>/. Then the lab stops: its window closes, its"),
-		body("     core stops and the scratch copy is deleted. The result shows up here."),
+		body("     those: a pass or fail quotes a screen the lab captured, or cites a screenshot."),
+		body("  5. The evidence (the verdict, what was typed, what appeared, the screenshots) is"),
+		body("     saved in .scratch/verify/<run>/ in this project. Then the lab stops: its window"),
+		body("     closes, its core stops and the scratch copy is deleted. The result shows up here."),
+		body("  To check a feature of docs/manual/ from a shell or an agent: factory-lab verify."),
 		body("  The lab agent uses this conversation's model and thinking level; runs cost tokens."),
 		body("  One lab at a time per conversation. You can keep working while it runs."),
 		"",
@@ -168,42 +155,30 @@ function currentPiCommand(): string[] {
 	return [findExecutable("pi") ?? "pi"];
 }
 
-/** One line for the footer: the lab's latest action. */
-function describe(entry: LogEntry | undefined): string {
-	switch (entry?.kind) {
-		case "open":
-			return `opened ${entry.pane} (${entry.program})`;
-		case "type":
-			return `typed in ${entry.pane}: ${entry.text.length > 40 ? `${entry.text.slice(0, 39)}…` : entry.text}`;
-		case "keys":
-			return `pressed ${entry.keys.join(" ")} in ${entry.pane}`;
-		case "read":
-			return "reading the screens";
-		case "shot":
-			return `took screenshot ${entry.n}`;
-		case "close":
-			return `closed ${entry.pane}`;
-		default:
-			return "lab agent starting";
-	}
+/** factory-lab on the PATH of every shell Pi starts, so an agent runs it by name. */
+function exposeCommand(): void {
+	const path = process.env.PATH ?? "";
+	if (!path.split(delimiter).includes(BIN)) process.env.PATH = [BIN, path].filter(Boolean).join(delimiter);
 }
 
-function tailOf(file: string, chars: number): string {
-	try {
-		return readFileSync(file, "utf8").trim().slice(-chars);
-	} catch {
-		return "";
-	}
-}
-
-interface ReportDetails {
+interface ResultDetails {
 	id: string;
+	run: string;
 	task: string;
-	result: "pass" | "fail" | "unclear" | "unfinished";
-	summary?: string;
-	report: string;
+	verdict: RunVerdict["kind"];
+	check?: CheckVerdict;
+	note?: string;
+	evidence: string;
 	teardown: string[];
+	warnings: string[];
 }
+
+const LOOK: Record<RunVerdict["kind"], { mark: string; word: string; color: "success" | "error" | "warning" }> = {
+	done: { mark: "✓", word: "pass", color: "success" },
+	"not-done": { mark: "✗", word: "fail", color: "error" },
+	"done-not-driven": { mark: "?", word: "not driven", color: "warning" },
+	unfinished: { mark: "…", word: "unfinished", color: "warning" },
+};
 
 function isRunning(pid: number): boolean {
 	try {
@@ -214,32 +189,33 @@ function isRunning(pid: number): boolean {
 	}
 }
 
-const MARK: Record<ReportDetails["result"], string> = { pass: "✓", fail: "✗", unclear: "?", unfinished: "…" };
-
 interface ActiveLab {
+	handle?: VerifyHandle;
 	id?: string;
-	child?: ChildProcess;
 	stopping: boolean;
 }
 
 export default function (pi: ExtensionAPI) {
+	exposeCommand();
+
 	/** This conversation's lab, from the moment it starts until its teardown finished. */
 	let active: ActiveLab | undefined;
 
-	pi.registerMessageRenderer(REPORT_TYPE, (message, { expanded, outputPad }, theme) => {
-		const details = message.details as ReportDetails | undefined;
+	pi.registerMessageRenderer(RESULT_TYPE, (message, { expanded, outputPad }, theme) => {
+		const details = message.details as ResultDetails | undefined;
 		const box = new Box(outputPad, 1, (s) => theme.bg("customMessageBg", s));
 		if (!details) {
 			box.addChild(new Text(String(message.content), 0, 0));
 			return box;
 		}
-		const color = details.result === "pass" ? "success" : details.result === "fail" ? "error" : "warning";
-		const title = `${theme.fg(color, theme.bold(`${MARK[details.result]} Lab ${details.result}`))}${theme.fg("dim", `  ${details.id} · ${details.task}`)}`;
+		const look = LOOK[details.verdict];
+		const title = `${theme.fg(look.color, theme.bold(`${look.mark} Lab ${look.word}`))}${theme.fg("dim", `  ${details.run} · ${details.task}`)}`;
 		const lines = expanded
 			? theme.fg("muted", String(message.content))
 			: [
-					details.summary ? theme.fg("muted", details.summary) : "",
-					theme.fg("dim", `Report: ${details.report}`),
+					details.note ? theme.fg("muted", details.note) : "",
+					...details.warnings.map((w) => theme.fg("warning", w)),
+					theme.fg("dim", `Evidence: ${details.evidence}`),
 					theme.fg("dim", `Teardown: ${details.teardown.join(", ")}`),
 				]
 					.filter(Boolean)
@@ -248,107 +224,70 @@ export default function (pi: ExtensionAPI) {
 		return box;
 	});
 
-	/** Runs the lab agent in the background and resolves with why it stopped, if it did not finish. */
-	function drive(id: string, ctx: ExtensionCommandContext, lab: ActiveLab): Promise<string | undefined> {
-		const record = readRun(id)!;
-		const dir = join(runDir(id), "driver");
-		mkdirSync(dir, { recursive: true });
-		const logPath = join(runDir(id), "logs", "driver.log");
-		const out = openSync(logPath, "a");
-		const task = [`Try this in the lab: ${record.task}`, "", "The lab now:", screens(id)].join("\n");
-		const child = spawn(
-			record.pi[0],
-			[
-				...record.pi.slice(1),
-				"-p",
-				"--no-extensions",
-				"-e", join(HERE, "driver.ts"),
-				...record.driverExtensions.flatMap((extension) => ["-e", extension]),
-				"--tools", DRIVER_TOOLS.join(","),
-				"--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--no-session",
-				"--model", record.model,
-				"--thinking", record.thinking,
-				"--append-system-prompt", join(HERE, "driver.md"),
-				"--lab-run", id,
-				task,
-			],
-			// An empty folder: the lab agent knows nothing of the project but what the lab shows it.
-			{ cwd: dir, env: labEnv(id), stdio: ["ignore", out, out] },
-		);
-		lab.child = child;
-		const ticker = setInterval(() => ctx.ui.setStatus("lab", `Lab ${id}: ${describe(readLog(id).at(-1))}`), 1500);
-		return new Promise((resolve) => {
-			const limit = setTimeout(() => child.kill("SIGTERM"), DRIVER_LIMIT_MS);
-			const finish = (problem: string | undefined) => {
-				clearTimeout(limit);
-				clearInterval(ticker);
-				closeSync(out);
-				resolve(problem);
-			};
-			child.on("error", (error) => finish(`the lab agent did not start: ${error.message}`));
-			child.on("exit", (code, signal) => {
-				if (readRun(id)?.report) return finish(undefined);
-				if (lab.stopping) return finish("The lab agent was stopped with /lab stop before it reported.");
-				const why = signal === "SIGTERM" ? `it ran past ${DRIVER_LIMIT_MS / 60_000} minutes` : signal ? `it was ended (${signal})` : `it exited ${code} without reporting`;
-				const last = tailOf(logPath, 600);
-				finish(`The lab agent did not finish: ${why}.${last ? ` Its last output: ${last}` : ""}`);
-			});
-		});
+	function show(task: string, result: VerifyOutcome): void {
+		const only = result.outcome?.results[0];
+		const note = only?.note ?? result.problem;
+		const details: ResultDetails = {
+			id: result.id,
+			run: result.run,
+			task,
+			verdict: result.verdict.kind,
+			check: only?.verdict,
+			note,
+			evidence: result.evidence,
+			teardown: result.teardown,
+			warnings: result.warnings,
+		};
+		const content = [
+			`Lab ${LOOK[result.verdict.kind].word}: ${task}`,
+			note ? `\n${note}` : "",
+			result.outcome ? `\n${result.outcome.summary}` : "",
+			...result.warnings.map((w) => `\nWarning: ${w}`),
+			`\nEvidence: ${result.evidence}`,
+			`Teardown: ${result.teardown.join(", ")}`,
+		].join("\n");
+		pi.sendMessage({ customType: RESULT_TYPE, content, display: true, details }, { triggerTurn: false });
 	}
 
 	async function runLab(args: { behind: boolean; task: string }, ctx: ExtensionCommandContext, lab: ActiveLab): Promise<void> {
-		const model = `${ctx.model!.provider}/${ctx.model!.id}`;
-		const thinking = pi.getThinkingLevel();
-		const record = await startLab(
-			{ cwd: ctx.cwd, task: args.task, model, thinking, behind: args.behind, pi: currentPiCommand() },
-			(step) => ctx.ui.setStatus("lab", `Lab: ${step}…`),
+		const handle = startVerify(
+			{
+				cwd: ctx.cwd,
+				plan: planFromTask(args.task),
+				model: `${ctx.model!.provider}/${ctx.model!.id}`,
+				thinking: pi.getThinkingLevel(),
+				behind: args.behind,
+				pi: currentPiCommand(),
+			},
+			{
+				progress: (step) => ctx.ui.setStatus("lab", `Lab${lab.id ? ` ${lab.id}` : ""}: ${step}`),
+				started: (record) => {
+					lab.id = record.id;
+					ctx.ui.notify(`Lab ${record.id} is open (Herdr Lab). The lab agent is checking: ${args.task}`, "info");
+				},
+			},
 		);
-		lab.id = record.id;
-		ctx.ui.notify(`Lab ${record.id} is open (Herdr Lab). The lab agent is trying: ${args.task}`, "info");
-
-		let report: string | undefined;
-		let teardown: string[] = [];
-		let problem: string | undefined;
+		lab.handle = handle;
+		if (lab.stopping) handle.stop();
 		try {
-			problem = lab.stopping ? "It was stopped with /lab stop before the lab agent started." : await drive(record.id, ctx, lab);
-			report = readRun(record.id)?.report ?? writeReport(record.id, undefined, problem);
+			show(args.task, await handle.done);
 		} finally {
-			ctx.ui.setStatus("lab", `Lab ${record.id}: closing`);
-			teardown = await stopLab(record.id).catch((error: Error) => [`teardown failed: ${error.message}`]);
-			if (coreUp(record.id)) teardown.push("the lab's core socket is still there");
-			if (report) appendTeardown(report, teardown);
 			ctx.ui.setStatus("lab", undefined);
 		}
-
-		// The run's folder is gone after teardown: the result comes from the report.
-		const reportText = readFileSync(report, "utf8");
-		const result = (/^- Result: \S+ (pass|fail|unclear)$/m.exec(reportText)?.[1] ?? "unfinished") as ReportDetails["result"];
-		const findings = reportText.split("## What was typed and what appeared")[0];
-		const summary = /## What the lab agent found\n\n([^\n]+)/.exec(reportText)?.[1] ?? problem;
-		const details: ReportDetails = { id: record.id, task: args.task, result, summary, report, teardown };
-		pi.sendMessage(
-			{
-				customType: REPORT_TYPE,
-				content: `${findings.trim()}\n\nFull report: ${report}\nTeardown: ${teardown.join(", ")}`,
-				display: true,
-				details,
-			},
-			{ triggerTurn: false },
-		);
 	}
 
-	/** Stop this conversation's lab, and labs whose conversation is gone. Never another live conversation's lab. */
+	/** Stop this conversation's lab, and labs whose owner is gone. Never another live owner's lab. */
 	async function stop(ctx: ExtensionCommandContext): Promise<void> {
 		const lines: string[] = [];
 		if (active) {
 			active.stopping = true;
-			active.child?.kill("SIGTERM");
-			lines.push(`Stopping ${active.id ?? "the lab that is starting"}; its report follows.`);
+			active.handle?.stop();
+			lines.push(`Stopping ${active.id ?? "the lab that is starting"}; its evidence follows.`);
 		}
 		for (const lab of listLabs()) {
 			if (lab.id === active?.id) continue;
 			if (lab.ownerPid && lab.ownerPid !== process.pid && isRunning(lab.ownerPid)) {
-				lines.push(`${lab.id} belongs to another running pi (pid ${lab.ownerPid}); left alone.`);
+				lines.push(`${lab.id} belongs to another running process (pid ${lab.ownerPid}); left alone.`);
 				continue;
 			}
 			const done = await stopLab(lab.id).catch((error: Error) => [`failed: ${error.message}`]);
@@ -360,14 +299,14 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		if (!active) return;
 		active.stopping = true;
-		active.child?.kill("SIGTERM");
+		active.handle?.stop();
 		if (active.id && isLabId(active.id)) await stopLab(active.id).catch(() => {});
 		active = undefined;
 	});
 
 	pi.registerCommand("lab", {
 		// pi doesn't forward argumentHint for extension commands, so the examples live here.
-		description: "Try something in a private Herdr lab, then report and clean up. e.g. /lab open pi and type /split, /lab stop, /lab --help",
+		description: "Check something in a private Herdr lab, keep the evidence, clean up. e.g. /lab open pi and type /split, /lab stop, /lab --help",
 		getArgumentCompletions: argumentCompletions,
 		handler: async (raw, ctx) => {
 			let args: LabArgs;
@@ -384,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (args.kind === "stop") return stop(ctx);
 			if (active) {
-				ctx.ui.notify(`Lab ${active.id ?? ""} is still running; wait for its report, or /lab stop.`.replace("  ", " "), "warning");
+				ctx.ui.notify(`Lab ${active.id ?? ""} is still running; wait for its result, or /lab stop.`.replace("  ", " "), "warning");
 				return;
 			}
 			if (!ctx.model) {

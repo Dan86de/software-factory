@@ -19,7 +19,7 @@ interface Command {
 }
 
 /** Sends one RPC command to a fresh `pi` that loads only this package, and returns its response data. */
-function rpc(command: object): Promise<{ commands: Command[] }> {
+function rpc<T>(command: object): Promise<T> {
 	const cwd = mkdtempSync(join(tmpdir(), "software-factory-test-"));
 	const child = spawn("pi", ["--mode", "rpc", "--no-extensions", "--no-session", "-e", ROOT], {
 		cwd,
@@ -29,7 +29,7 @@ function rpc(command: object): Promise<{ commands: Command[] }> {
 		let buffer = "";
 		let stderr = "";
 		const timer = setTimeout(() => finish(new Error(`pi did not answer within 30s. stderr: ${stderr}`)), 30_000);
-		const finish = (error: Error | undefined, data?: { commands: Command[] }) => {
+		const finish = (error: Error | undefined, data?: T) => {
 			clearTimeout(timer);
 			child.kill("SIGTERM");
 			rmSync(cwd, { recursive: true, force: true });
@@ -43,7 +43,7 @@ function rpc(command: object): Promise<{ commands: Command[] }> {
 			for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
 				const line = buffer.slice(0, at);
 				buffer = buffer.slice(at + 1);
-				let record: { id?: string; type?: string; success?: boolean; error?: string; data?: { commands: Command[] } };
+				let record: { id?: string; type?: string; success?: boolean; error?: string; data?: T };
 				try {
 					record = JSON.parse(line);
 				} catch {
@@ -59,10 +59,16 @@ function rpc(command: object): Promise<{ commands: Command[] }> {
 }
 
 test("Pi loads every extension in the package and each registers its command once", async () => {
-	const { commands } = await rpc({ type: "get_commands" });
+	const { commands } = await rpc<{ commands: Command[] }>({ type: "get_commands" });
 	const ours = commands
 		.filter((command) => command.source === "extension" && command.sourceInfo.path.startsWith(ROOT))
 		.map((command) => command.name)
 		.sort();
 	assert.deepEqual(ours, ["lab", "split"]);
+});
+
+test("a shell Pi starts finds factory-lab by name, so an agent can run a verify", async () => {
+	const result = await rpc<{ output: string; exitCode: number }>({ type: "bash", command: "factory-lab --help", excludeFromContext: true });
+	assert.equal(result.exitCode, 0, result.output);
+	assert.match(result.output, /^factory-lab - check a product in a private Herdr lab/);
 });

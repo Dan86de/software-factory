@@ -1,0 +1,4 @@
+#!/bin/sh
+# factory-lab: check a product in a private Herdr lab. See extensions/lab/cli.ts.
+here=$(dirname "$(realpath "$0")")
+exec node "$here/../extensions/lab/cli.ts" "$@"

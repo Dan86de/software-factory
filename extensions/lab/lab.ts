@@ -27,6 +27,7 @@ import {
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	rmdirSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -35,9 +36,9 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, relative } from "node:path";
+import type { DriverOutcome, Plan } from "./checks.ts";
 
 export const LAB_HOME = join(homedir(), ".lab");
-export const REPORTS_HOME = join(LAB_HOME, "reports");
 const ID_RE = /^lab-[0-9a-f]{6}$/;
 const MAC = process.platform === "darwin";
 const BUNDLE_ID = "dev.herdr.lab";
@@ -57,9 +58,24 @@ export interface LabPane {
 	pane?: string;
 }
 
+/** The project as the lab copied it. */
+export interface GitState {
+	commit: string;
+	branch: string;
+	/** Whether tracked files differed from the commit; the lab copies them as they were. */
+	dirty: boolean;
+	/** The tree of tracked files as copied: `doctor` compares it with the project now. */
+	tree: string;
+}
+
 export interface RunRecord {
 	id: string;
-	task: string;
+	/** The run's name in the project: a timestamp, then the lab's random characters. */
+	run: string;
+	/** Where the run's evidence goes: <project>/.scratch/verify/<run>. It outlives the lab. */
+	folder: string;
+	plan: Plan;
+	git: GitState;
 	project: string;
 	copy: string;
 	startDir: string;
@@ -77,9 +93,7 @@ export interface RunRecord {
 	paneCount: number;
 	shots: string[];
 	/** Set when the lab agent reports. */
-	report?: string;
-	result?: "pass" | "fail" | "unclear";
-	summary?: string;
+	outcome?: DriverOutcome;
 }
 
 export const isLabId = (id: string) => ID_RE.test(id);
@@ -124,6 +138,7 @@ export type LogEntry =
 	| { kind: "read"; at: string; screens: string }
 	| { kind: "shot"; at: string; n: number; file: string }
 	| { kind: "close"; at: string; pane: string; screens: string }
+	| { kind: "check"; at: string; n: number }
 	| { kind: "note"; at: string; text: string };
 
 /** Distributes Omit over the union, so each entry keeps its own fields. */
@@ -253,7 +268,7 @@ async function until<T>(test: () => T | undefined | false, seconds: number, what
 
 // ---------- Herdr Lab, the app copy ----------
 
-function sourceApp(): string {
+export function sourceApp(): string {
 	const candidates = MAC ? [join(homedir(), "Applications", "Herdr.app"), "/Applications/Herdr.app"] : [];
 	const found = candidates.find((candidate) => existsSync(candidate));
 	if (found) return found;
@@ -268,6 +283,13 @@ function sourceApp(): string {
 
 const plist = (file: string, key: string) =>
 	run(undefined, "/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, file]).trim();
+
+/** The Herdr the lab copies, and its version. Throws when there is none. */
+export function herdrApp(): { path: string; version: string } {
+	const path = sourceApp();
+	const version = MAC ? plist(join(path, "Contents", "Info.plist"), "CFBundleShortVersionString") : run(undefined, path, ["--version"]).trim();
+	return { path, version };
+}
 
 /**
  * The cached Herdr Lab copy for the installed Herdr version. It must not be named Herdr.app:
@@ -333,9 +355,9 @@ function writeAppHome(home: string, hcBin: string): void {
 
 // ---------- the Pi profile and the project copy ----------
 
-const dailyAgentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+export const dailyAgentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 
-const readJson = (file: string): Record<string, any> => {
+export const readJson = (file: string): Record<string, any> => {
 	try {
 		return JSON.parse(readFileSync(file, "utf8"));
 	} catch {
@@ -429,6 +451,35 @@ function writeProfile(dir: string, model: string, thinking: string, carried: Car
 	if (existsSync(join(daily, "extensions"))) cpSync(join(daily, "extensions"), join(dir, "extensions"), { recursive: true });
 }
 
+function rmdirIfEmpty(folder: string): void {
+	try {
+		rmdirSync(folder);
+	} catch {} // not empty, or already gone
+}
+
+/** Local time as 20261206-123456: run names sort by when they started. */
+function stamp(date: Date): string {
+	const two = (n: number) => String(n).padStart(2, "0");
+	return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
+}
+
+/**
+ * The commit, the branch, whether tracked files differ from the commit, and the tree of tracked
+ * files as they are now. Read-only: `git stash create` writes a dangling commit object and
+ * changes no ref, index or file.
+ */
+export function gitState(root: string): GitState {
+	const git = (...args: string[]) => {
+		const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+		return result.status === 0 ? result.stdout.trim() : "";
+	};
+	const commit = git("rev-parse", "HEAD") || "no commit yet";
+	const branch = git("symbolic-ref", "--short", "-q", "HEAD") || "detached";
+	const stash = git("stash", "create");
+	const tree = git("rev-parse", `${stash || "HEAD"}^{tree}`);
+	return { commit, branch, dirty: Boolean(stash), tree };
+}
+
 /** The Git project around cwd: its root, and where cwd sits inside it. */
 export function projectOf(cwd: string): { root: string; sub: string } {
 	const result = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
@@ -475,7 +526,7 @@ function copyProject(root: string, dest: string): number {
 
 export interface StartOptions {
 	cwd: string;
-	task: string;
+	plan: Plan;
 	model: string;
 	thinking: string;
 	behind: boolean;
@@ -492,7 +543,12 @@ export async function startLab(options: StartOptions, progress: (step: string) =
 	const carried = carriedPackages();
 	const model = labModel(options.model, carried);
 
-	const id = `lab-${randomBytes(3).toString("hex")}`;
+	const random = randomBytes(3).toString("hex");
+	const id = `lab-${random}`;
+	const created = new Date();
+	const run = `${stamp(created)}-${random}`;
+	const folder = join(root, ".scratch", "verify", run);
+	const git = gitState(root);
 	const dir = runDir(id);
 	const name = basename(root).replace(/[^\w.-]+/g, "-").replace(/^\.+/, "") || "project";
 	const copy = join(dir, name);
@@ -501,7 +557,10 @@ export async function startLab(options: StartOptions, progress: (step: string) =
 	mkdirSync(stateDir(id), { recursive: true, mode: 0o700 });
 	const record: RunRecord = {
 		id,
-		task: options.task,
+		run,
+		folder,
+		plan: options.plan,
+		git,
 		project: root,
 		copy,
 		startDir: join(copy, sub),
@@ -510,12 +569,13 @@ export async function startLab(options: StartOptions, progress: (step: string) =
 		pi: options.pi,
 		driverExtensions: model.startsWith("claude-bridge/") && carried.bridge ? [carried.bridge] : [],
 		ownerPid: process.pid,
-		created: new Date().toISOString(),
+		created: created.toISOString(),
 		names: {},
 		paneCount: 0,
 		shots: [],
 	};
 	writeFileSync(runFile(id), `${JSON.stringify(record, null, 2)}\n`);
+	mkdirSync(folder, { recursive: true });
 
 	try {
 		progress("copying the project");
@@ -547,6 +607,7 @@ export async function startLab(options: StartOptions, progress: (step: string) =
 		return readRun(id)!;
 	} catch (error) {
 		await stopLab(id).catch(() => {});
+		rmdirIfEmpty(folder);
 		throw error;
 	}
 }
@@ -731,9 +792,29 @@ export async function openPane(id: string, program: "shell" | "pi"): Promise<str
 	return `Opened ${name} (${program}).${unsettled(quiet)}\n${now}`;
 }
 
-/** hc keys names for the characters of typed text. */
-function keysFor(text: string): string[] {
-	return [...text].map((ch) => (ch === " " ? "space" : ch === "\t" ? "tab" : ch));
+/** Characters `hc keys` types as themselves: it has no key for shifted symbols or non-ASCII. */
+const PLAIN_KEY = /^[a-z0-9\-=[\]\\;',./`]$/;
+
+/**
+ * hc keys names for the characters of typed text. A capital is shift and its letter: hc would
+ * type a bare "P" as "p". Characters hc cannot type are refused, never typed as something else.
+ */
+export function keysFor(text: string): string[] {
+	const untypable = new Set<string>();
+	const keys = [...text].map((ch) => {
+		if (ch === " ") return "space";
+		if (ch === "\t") return "tab";
+		if (/^[A-Z]$/.test(ch)) return `shift+${ch.toLowerCase()}`;
+		if (!PLAIN_KEY.test(ch)) untypable.add(ch);
+		return ch;
+	});
+	if (untypable.size) {
+		const list = [...untypable].map((ch) => JSON.stringify(ch)).join(" ");
+		throw new Error(
+			`typing key by key cannot type ${list}: Herdr has keys only for letters, digits, space and - = [ ] \\ ; ' , . / \`. Leave those characters out of a key-by-key draft, or type with enter: true, which pastes any text.`,
+		);
+	}
+	return keys;
 }
 
 /** Type text into a pane as a person would; with enter, it is pasted and submitted. */
@@ -794,97 +875,10 @@ export async function closePane(id: string, name: string): Promise<string> {
 	return `Closed ${pane.name}.\n${now}`;
 }
 
-// ---------- the report ----------
-
-export interface Finding {
-	tried: string;
-	expected: string;
-	saw: string;
-	verdict: "pass" | "fail";
-	quote: string;
-	shot?: number;
-}
-
-export interface Verdict {
-	result: "pass" | "fail" | "unclear";
-	summary: string;
-	findings: Finding[];
-}
-
-const fence = (text: string) => {
-	const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-	return `${ticks}text\n${text}\n${ticks}`;
-};
-const mark = (verdict: string) => (verdict === "pass" ? "✓" : verdict === "fail" ? "✗" : "?");
-
-/**
- * Step 5's report: the lab agent's findings, then everything typed and pressed with what
- * appeared after it, from the lab's own log. Screenshots are copied beside the report.
- */
-export function writeReport(id: string, verdict: Verdict | undefined, problem?: string): string {
-	const record = readRun(id)!;
-	const project = basename(record.project);
-	const folder = join(REPORTS_HOME, project);
-	mkdirSync(folder, { recursive: true });
-	const stamp = record.created.replace(/[:]/g, "").replace(/\..*$/, "").replace("T", "-");
-	const base = join(folder, `${stamp}-${id}`);
-	const shots = record.shots.map((file, i) => {
-		const kept = `${base}-shot-${i + 1}.png`;
-		if (existsSync(file)) copyFileSync(file, kept);
-		return kept;
-	});
-
-	const lines: string[] = [
-		`# Lab report: ${record.task}`,
-		"",
-		`- Result: ${verdict ? `${mark(verdict.result)} ${verdict.result}` : "unfinished"}`,
-		`- Lab: ${id}, Herdr Lab ${record.app?.version ?? "?"} on its own core, Pi profile linked to your logins`,
-		`- Project: ${record.project} (tracked files copied, then deleted with the lab)`,
-		`- Lab agent: ${record.model}, thinking ${record.thinking}; it could only open panes, type, press keys, read screens and take screenshots`,
-		`- Started: ${record.created}`,
-		"",
-	];
-	if (problem) lines.push(...problem.split("\n").map((line) => `> ${line}`), "");
-	if (verdict) {
-		lines.push("## What the lab agent found", "", verdict.summary, "");
-		for (const f of verdict.findings) {
-			const evidence = `\n  - Quote: \`${f.quote.replace(/`/g, "'")}\`${f.shot ? ` (also in screenshot ${f.shot})` : ""}`;
-			lines.push(`- ${mark(f.verdict)} Tried: ${f.tried}\n  - Expected: ${f.expected}\n  - Saw: ${f.saw}${evidence}`);
-		}
-		lines.push("");
-	}
-	lines.push("## What was typed and what appeared", "");
-	let step = 0;
-	for (const entry of readLog(id)) {
-		switch (entry.kind) {
-			case "note":
-				lines.push(`- ${entry.text}`, "");
-				break;
-			case "open":
-				lines.push(`${++step}. Opened ${entry.pane} (${entry.program})`, "", fence(entry.screens), "");
-				break;
-			case "type":
-				lines.push(`${++step}. Typed in ${entry.pane}: \`${entry.text.replace(/`/g, "'")}\`${entry.enter ? " then Enter" : ""}`, "", fence(entry.screens), "");
-				break;
-			case "keys":
-				lines.push(`${++step}. Pressed in ${entry.pane}: ${entry.keys.join(" ")}`, "", fence(entry.screens), "");
-				break;
-			case "read":
-				lines.push(`${++step}. Read the screens`, "", fence(entry.screens), "");
-				break;
-			case "close":
-				lines.push(`${++step}. Closed ${entry.pane}`, "", fence(entry.screens), "");
-				break;
-			case "shot":
-				lines.push(`${++step}. Screenshot ${entry.n}`, "", `![Screenshot ${entry.n}](${basename(shots[entry.n - 1] ?? "")})`, "");
-				break;
-		}
-	}
-	writeFileSync(`${base}.md`, `${lines.join("\n").trimEnd()}\n`);
-	return `${base}.md`;
-}
-
-/** Add what the teardown did to the end of a report. */
-export function appendTeardown(report: string, done: string[]): void {
-	appendFileSync(report, `\n## Teardown\n\n${done.map((d) => `- ${d}`).join("\n")}\n`);
+/** Mark the start of a check: every action after it, until the next mark, is that check's evidence. */
+export function beginCheck(id: string, n: number): string {
+	const check = readRun(id)!.plan.checks.find((c) => c.n === n);
+	if (!check) throw new Error(`there is no check ${n}`);
+	log(id, { kind: "check", n });
+	return `Check ${n} · ${check.title}\n\n${screens(id)}`;
 }
