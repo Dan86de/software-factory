@@ -9,7 +9,7 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 - `extensions/herdr/`: the one module that runs `hc` and `herdr-app` and finds the Pi to start; not an extension, so it is not in `pi.extensions`.
 - `bin/`: commands for shells and agents; Pi puts this folder on the PATH of the shells it starts.
   A command's code lives beside its extension and imports nothing from Pi, so plain Node runs it.
-- `agents/`: built-in agent definitions (planned).
+- `agents/`: built-in agent definitions, `agents/<name>/agent.md` for `/agent` and `agents/lab/<name>/agent.md` for the agents only the lab starts.
 - `docs/`: architecture and decisions; `docs/manual/` is the feature map the verify skill checks.
 - `.agents/skills/verify/`: how to prove a change in the running product.
 - `test/`: `node --test` files.

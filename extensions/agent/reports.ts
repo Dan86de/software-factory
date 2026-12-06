@@ -94,7 +94,7 @@ export interface ReportWatch {
 
 export const newReportWatch = (): ReportWatch => ({ agents: new Map(), seen: new Map(), announced: new Map(), owing: new Set(), started: false });
 
-const agentName = (labels: unknown): string | undefined => {
+const labelledAgent = (labels: unknown): string | undefined => {
 	const name = (labels as Record<string, unknown> | null | undefined)?.[AGENT_LABEL];
 	return typeof name === "string" && name ? name : undefined;
 };
@@ -145,7 +145,7 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 		watch.started = true;
 		watch.agents.clear();
 		for (const terminal of record.terminals) {
-			const name = agentName(terminal?.labels);
+			const name = labelledAgent(terminal?.labels);
 			if (name && typeof terminal.address === "string") watch.agents.set(terminal.address, name);
 		}
 		for (const terminal of watch.seen.keys()) if (!watch.agents.has(terminal)) watch.seen.delete(terminal);
@@ -170,7 +170,7 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 	switch (type) {
 		case "created":
 		case "labels": {
-			const name = agentName(data?.labels);
+			const name = labelledAgent(data?.labels);
 			if (name) watch.agents.set(terminal, name);
 			else watch.agents.delete(terminal);
 			// An agent owes a report from its start: one that exits before it works stopped too.

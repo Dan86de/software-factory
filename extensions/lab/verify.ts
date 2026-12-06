@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILT_IN_AGENTS, findAgent, type ThinkingLevel } from "../agent/agents.ts";
+import { findAgent, LAB_AGENTS, type ThinkingLevel } from "../agent/agents.ts";
 import { agentLabels, launchCommand } from "../agent/launch.ts";
 import { followEvents, type Following } from "../herdr/api.ts";
 import { detachedRunArgs } from "../herdr/child.ts";
@@ -117,8 +117,8 @@ export function driverTask(plan: Plan, now: string): string {
  * files, MCP or saved session. It reports with `lab_report`, so it gets no `agent_report`.
  */
 export function driverRunArgs(record: RunRecord, task: string, cwd: string): string[] {
-	const driver = findAgent(DRIVER, [BUILT_IN_AGENTS]);
-	if (!driver) throw new Error(`the package has no ${DRIVER} agent in ${BUILT_IN_AGENTS}`);
+	const driver = findAgent(DRIVER, [LAB_AGENTS]);
+	if (!driver) throw new Error(`the package has no ${DRIVER} agent in ${LAB_AGENTS}`);
 	const launch = launchCommand({ ...driver, model: record.model, thinking: record.thinking as ThinkingLevel }, task, record.pi, {}, {
 		report: false,
 		args: [

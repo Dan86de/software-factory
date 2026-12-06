@@ -82,6 +82,8 @@ export function withoutHerdr(env: NodeJS.ProcessEnv = process.env): Record<strin
 		if (/^(HC_|HERDR_|XDG_(STATE|CONFIG|RUNTIME)_)/.test(key)) continue;
 		// Pi's session markers belong to this conversation; the managed-install root is not a profile.
 		if (key.startsWith("PI_") && key !== "PI_MANAGED_INSTALL_ROOT") continue;
+		// This package's markers, such as an agent's report marker, belong to the Pi that set them.
+		if (key.startsWith("FACTORY_")) continue;
 		kept[key] = value;
 	}
 	const hc = hcPath();

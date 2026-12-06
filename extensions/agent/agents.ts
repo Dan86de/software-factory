@@ -24,6 +24,12 @@ import { fileURLToPath } from "node:url";
 /** The agents this package ships, each in `agents/<name>/agent.md`. */
 export const BUILT_IN_AGENTS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents");
 
+/**
+ * Built-in agents only the lab starts, each in `agents/lab/<name>/agent.md`: their tools exist only
+ * in a Pi the lab starts, so `/agent` neither lists nor starts them.
+ */
+export const LAB_AGENTS = join(BUILT_IN_AGENTS, "lab");
+
 /** The person's own agents, each in `~/.agents/agents/<name>/agent.md`. */
 export const USER_AGENTS = join(homedir(), ".agents", "agents");
 
