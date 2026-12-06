@@ -6,6 +6,8 @@ A user puts an agent to work beside their Pi: `/agent <name> <task>` starts the 
 
 - `/agent <name> <task>` typed in Pi running in a pane of the Herdr app.
 - `/agent <name>` with no task: the agent starts and waits for its first message.
+- `/agent <name> <task>` while that agent runs: the task goes to it, in its pane, and it keeps what it already knows.
+- A second agent with another name: its pane opens below the first agent's pane.
 - The built-in agents in the package's `agents/<name>/agent.md`; `reviewer` is one.
 
 ## Steps
@@ -20,6 +22,25 @@ Preconditions: open a Pi pane beside `P1`; it is the user's Pi, "Main".
   It shows, from left to right, the shell `P1`, the Pi pane and the reviewer's pane, whose header reads `reviewer`.
   The Pi pane, not the reviewer's, has the focus outline.
   The sidebar's agent list counts both Pis: `Agents 2`.
+- **Give the reviewer more work.** In the Pi pane, run `/agent reviewer Which single word did you just reply with? Reply with that word in capital letters.`
+  The Pi pane prints `reviewer is already running beside this pane as t<n>; it got your task.`, with the same `t<n>` as before.
+  No new pane opens: the panes are still `P1`, the Pi pane and the reviewer's pane.
+  The reviewer's pane shows the task as a new message below its first answer, and answers `REVIEWING`: it remembered its first task.
+- **Open a second agent below the first.** In `P1`, make a second agent from the reviewer's file, then read how wide the Pi pane and the reviewer's pane are:
+
+  ```sh
+  mkdir -p agents/helper && sed 's/^name: reviewer$/name: helper/' agents/reviewer/agent.md > agents/helper/agent.md
+  for t in $(hc get reviewer | grep -oE '"parent":"t[0-9]+"' | cut -d'"' -f4) reviewer; do hc get $t | grep -oE '"(address|cols|rows)":("[^"]*"|[0-9]+)' | paste -sd' ' -; done
+  ```
+
+  It prints one line for the Pi pane's terminal `t<m>` and one for the reviewer's `t<n>`, each with its `cols` and `rows`.
+  In the Pi pane, run `/agent helper Reply with the single word helping.`
+  The Pi pane prints `helper opened beside this pane as t<h>; it is working on your task.`, and the new pane answers `helping`.
+  Take a screenshot: from left to right it shows `P1`, the Pi pane, and one column with the reviewer's pane on top and the helper's pane, whose header reads `helper`, below it.
+  In `P1`, run the `for` line again with `helper` added after `reviewer`.
+  The Pi pane's `cols` is the same as before: it kept its width.
+  The helper's `cols` equals the reviewer's, and the reviewer's `rows` is about half what it was.
+  Then, in the Pi pane, run `/agent stop helper`: it prints `helper stopped.`, and the helper's pane closes.
 
 ## Behind it
 
@@ -42,3 +63,5 @@ The line for `t<n>` starts `t<n> reviewer -`, then the reviewer's own state, suc
 - The sidebar's agent list folds idle agents into a group the lab cannot open; read the tree from `herdr-app ls`.
 - The new pane narrows the Pi pane: its earlier text stays cut off at the old width.
 - The agent's first answer takes a few seconds after its pane opens.
+- A second agent needs a second agent file: the lab's copy of the package has only `reviewer`, so the step makes `helper` from it in the copy's `agents/` folder.
+- `hc get` takes an agent's name or its terminal address; the Pi pane has no name, so it is read by its address.

@@ -1,7 +1,8 @@
 /**
  * A private headless hc core for tests: its own `HC_SESSION`, state and config folders, and no
- * Herdr window. Nothing here reaches the person's own core: `env` drops every variable that names
- * another core, window or Pi session.
+ * Herdr window. Nothing here reaches the person's own core or window: `env` drops every variable that
+ * names another core, window or Pi session, and names a window folder no window runs in, so a
+ * `herdr-app` call fails instead of reaching the person's window.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -28,7 +29,7 @@ export function startCore(): HcCore {
 	mkdirSync(join(dir, "config", "herdr-core"), { recursive: true });
 	writeFileSync(join(dir, "config", "herdr-core", "config.toml"), "notes = false\n");
 
-	const env: NodeJS.ProcessEnv = { ...withoutHerdr(), HC_SESSION: session, XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "config") };
+	const env: NodeJS.ProcessEnv = { ...withoutHerdr(), HC_SESSION: session, XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "config"), HERDR_APP_HOME: join(dir, "app") };
 
 	const run = (args: string[], check = true) => {
 		const options = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;

@@ -3,8 +3,13 @@
  *
  * `/agent <name> <task>` reads the agent file `agents/<name>/agent.md`, starts an interactive Pi
  * on that file's model, thinking level and tools with its job, as an hc child of this Pi, and
- * shows it in a pane to the right. The task is that Pi's first message, so it is already working
- * when the pane opens. Focus stays here.
+ * shows it in a pane to the right, or below the newest agent's pane when one is already open, so
+ * this Pi keeps its width. The task is that Pi's first message, so it is already working when the
+ * pane opens. Focus stays here.
+ *
+ * There is one agent per name: `/agent <name> <task>` while that agent runs sends it the task, as
+ * if typed in its pane, and it keeps what it already knows. A fresh one is `/agent stop <name>`
+ * first.
  *
  * `/agent stop <name>` ends that agent and removes it from Herdr, which closes its pane. Closing
  * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent.
@@ -21,7 +26,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type Following, writeDoc } from "../herdr/api.ts";
-import { endChild, openChild } from "../herdr/child.ts";
+import { endChild, openChild, runningChild, sendToChild } from "../herdr/child.ts";
 import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
 import { BUILT_IN_AGENTS, findAgent, STOP } from "./agents.ts";
 import { followReports } from "./follow.ts";
@@ -59,8 +64,8 @@ function noteView(note: Note, expanded: boolean, theme: Theme): Component {
 }
 
 export default function (pi: ExtensionAPI) {
-	/** One agent starts at a time: a second /agent while one is starting is refused. */
-	let starting = false;
+	/** What /agent is doing, such as `starting reviewer`: one at a time, so a second /agent meanwhile is refused. */
+	let busy: string | undefined;
 
 	pi.registerEntryRenderer<Note>(NOTE_ENTRY, (entry, { expanded }, theme) => (entry.data ? noteView(entry.data, expanded, theme) : undefined));
 
@@ -151,20 +156,37 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(NOT_IN_HERDR, "error");
 				return;
 			}
-			if (starting) {
-				ctx.ui.notify("An agent is already starting; wait for it to open.", "warning");
+			if (busy) {
+				ctx.ui.notify(`Wait: /agent is still ${busy}.`, "warning");
 				return;
 			}
 
-			starting = true;
-			ctx.ui.setStatus("agent", `Agent: starting ${agent.name}…`);
+			const doing = (what: string) => {
+				busy = what;
+				ctx.ui.setStatus("agent", `Agent: ${what}…`);
+			};
+			doing(`starting ${agent.name}`);
 			try {
+				const exec = pi.exec.bind(pi);
+				const running = await runningChild(exec, agent.name, agentLabels(agent.name));
+				if (!running.ok) {
+					ctx.ui.notify(`${agent.name} did not start: ${running.error}`, "error");
+					return;
+				}
+				if (running.terminal) {
+					const beside = `${agent.name} is already running beside this pane as ${running.terminal}`;
+					if (!args.task) {
+						ctx.ui.notify(`${beside}; give it a task with /agent ${agent.name} <task>.`, "info");
+						return;
+					}
+					doing(`sending your task to ${agent.name}`);
+					const sent = await sendToChild(exec, running.terminal, args.task);
+					if (!sent.ok) ctx.ui.notify(`${agent.name} did not get your task: ${sent.error}`, "error");
+					else ctx.ui.notify(`${beside}; it got your task.`, "info");
+					return;
+				}
 				const launch = launchCommand(agent, args.task, currentPiCommand(), piEnv());
-				const opened = await openChild(
-					pi.exec.bind(pi),
-					{ name: agent.name, cwd: ctx.cwd, argv: launch.argv, env: launch.env, labels: agentLabels(agent.name) },
-					"right",
-				);
+				const opened = await openChild(exec, { name: agent.name, cwd: ctx.cwd, argv: launch.argv, env: launch.env, labels: agentLabels(agent.name) });
 				if (!opened.ok) {
 					ctx.ui.notify(`${agent.name} did not start: ${opened.error}`, "error");
 					return;
@@ -172,7 +194,7 @@ export default function (pi: ExtensionAPI) {
 				const working = args.task ? "; it is working on your task" : "";
 				ctx.ui.notify(`${agent.name} opened beside this pane as ${opened.terminal}${working}.`, "info");
 			} finally {
-				starting = false;
+				busy = undefined;
 				ctx.ui.setStatus("agent", undefined);
 			}
 		},

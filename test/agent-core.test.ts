@@ -1,6 +1,6 @@
 /**
- * `/agent stop` in a private headless hc core: the real `pi` with this package runs in a terminal of
- * that core, as Main does in Herdr, and stops a real child terminal.
+ * `/agent` in a private headless hc core: the real `pi` with this package runs in a terminal of that
+ * core, as Main does in Herdr, sends a task to a real child terminal and stops one.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -25,9 +25,9 @@ after(() => {
 	core?.stop();
 });
 
-/** A child of Main started as /agent starts one, running `sleep` in place of Pi. */
-function startAgent(name: string): { address: string; pid: number } {
-	const launch = { name, cwd: "/", argv: ["sleep", "600"], env: {}, labels: agentLabels(name) };
+/** A child of Main started as /agent starts one, running `program` (`sleep`) in place of Pi. */
+function startAgent(name: string, program = ["sleep", "600"]): { address: string; pid: number } {
+	const launch = { name, cwd: "/", argv: program, env: {}, labels: agentLabels(name) };
 	const { address } = core.hc(childRunArgs(launch, main));
 	return { address, pid: core.hc(["get", address]).pid };
 }
@@ -37,6 +37,13 @@ async function agent(args: string): Promise<string> {
 	const note = pi.next((record) => record.type === "extension_ui_request" && record.method === "notify");
 	await pi.send({ type: "prompt", message: `/agent ${args}` });
 	return String((await note).message);
+}
+
+/** Waits up to five seconds for `check` to hold. */
+async function until(check: () => boolean, why: string): Promise<void> {
+	for (const deadline = Date.now() + 5_000; !check(); await new Promise((resolve) => setTimeout(resolve, 100))) {
+		if (Date.now() > deadline) assert.fail(why);
+	}
 }
 
 const alive = (pid: number) => {
@@ -92,4 +99,14 @@ test("/agent stop ends no terminal that is not an agent of this Pi, even one cal
 test("/agent stop without one name shows how to use it", async () => {
 	assert.equal(await agent("stop"), "Usage: /agent stop <name>, e.g. /agent stop reviewer");
 	assert.equal(await agent("stop reviewer notes"), "Usage: /agent stop <name>, e.g. /agent stop reviewer");
+});
+
+test("/agent <name> <task> while that agent runs types the task into it instead of starting another", async () => {
+	// `cat` echoes what it is sent, as a Pi shows a prompt typed into it.
+	const reviewer = startAgent("reviewer", ["cat"]);
+
+	assert.equal(await agent("reviewer Now check the tests too."), `reviewer is already running beside this pane as ${reviewer.address}; it got your task.`);
+	await until(() => /Now check the tests too\./.test(core.hc(["read", reviewer.address]).text), "the task never showed in the reviewer's terminal");
+	assert.equal(await agent("reviewer"), `reviewer is already running beside this pane as ${reviewer.address}; give it a task with /agent reviewer <task>.`);
+	assert.equal(await agent("stop reviewer"), "reviewer stopped.");
 });

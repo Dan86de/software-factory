@@ -4,8 +4,11 @@
  * - `hc run --bg` starts it in this terminal's core with this terminal as its parent, so it ends
  *   with this Pi and Herdr lists it under this Pi. `--no-notify` keeps hc from typing notes about
  *   it into this Pi.
- * - `herdr-app do terminal.keep` gives the running terminal a pane next to this Pi's pane, and focus
- *   goes back to this Pi's pane.
+ * - `herdr-app do terminal.keep` gives the running terminal a pane to the right of this Pi's pane,
+ *   or, when another child of this Pi already has a pane, below the newest such pane, so this Pi
+ *   keeps its width. Focus goes back to this Pi's pane.
+ * - `runningChild` finds a live child by name, and `sendToChild` gives it more work: `hc send`
+ *   pastes the text and presses Enter, as a person typing in its pane would.
  *
  * - `endChild` ends it: `hc kill`, which waits until it has ended, then `hc rm`. Herdr closes the
  *   pane of a terminal that was killed.
@@ -58,10 +61,50 @@ async function endTerminal(exec: Exec, hc: string, terminal: string): Promise<st
 	return rm.code === 0 ? undefined : failure(rm);
 }
 
-/** The addresses of `parent`'s children named `name` in an `hc ls --all` listing, live or finished. */
+/** The addresses of `parent`'s children named `name` in an `hc ls` listing: live ones, and finished ones too with `--all`. */
 export function childrenNamed(listing: any, parent: string, name: string): string[] {
 	const terminals: any[] = Array.isArray(listing?.terminals) ? listing.terminals : [];
 	return terminals.filter((t) => t?.parent === parent && t?.name === name && typeof t.address === "string").map((t) => t.address);
+}
+
+/** This terminal's children called `name` that carry `labels`: live ones, and finished ones too with `all`. */
+async function listChildren(
+	exec: Exec,
+	name: string,
+	labels: Record<string, string>,
+	all: boolean,
+): Promise<{ ok: true; hc: string; terminals: string[] } | { ok: false; error: string }> {
+	const parent = process.env.HC_TERMINAL_ID;
+	if (!parent) return { ok: false, error: NO_PARENT };
+	const hc = hcPath();
+	if (!hc) return { ok: false, error: "hc executable not found" };
+	const ls = await exec(hc, ["ls", ...(all ? ["--all"] : []), "--json", ...labelArgs(labels)], OPTIONS);
+	if (ls.code !== 0) return { ok: false, error: failure(ls) };
+	return { ok: true, hc, terminals: childrenNamed(parseJson(ls.stdout), parent, name) };
+}
+
+export type RunningResult = { ok: true; terminal?: string } | { ok: false; error: string };
+
+/** This terminal's live child called `name` that carries `labels`, as `openChild` started it: none when there is no such child. */
+export async function runningChild(exec: Exec, name: string, labels: Record<string, string> = {}): Promise<RunningResult> {
+	const children = await listChildren(exec, name, labels, false);
+	return children.ok ? { ok: true, terminal: children.terminals[0] } : children;
+}
+
+/** A person may be typing in the child's pane: `hc send` waits for their draft first. */
+const SEND_MS = 120_000;
+
+export type SendResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Pastes `text` into the live `terminal` and presses Enter, after any draft a person is typing
+ * there. A program that is blocked on a question gets nothing.
+ */
+export async function sendToChild(exec: Exec, terminal: string, text: string): Promise<SendResult> {
+	const hc = hcPath();
+	if (!hc) return { ok: false, error: "hc executable not found" };
+	const send = await exec(hc, ["send", terminal, text, "--json"], { ...OPTIONS, timeout: SEND_MS });
+	return send.code === 0 ? { ok: true } : { ok: false, error: failure(send) };
 }
 
 export type EndResult = { ok: true; ended: string[] } | { ok: false; error: string };
@@ -72,27 +115,49 @@ export type EndResult = { ok: true; ended: string[] } | { ok: false; error: stri
  * the terminals removed: none when there was no such child.
  */
 export async function endChild(exec: Exec, name: string, labels: Record<string, string> = {}): Promise<EndResult> {
-	const parent = process.env.HC_TERMINAL_ID;
-	if (!parent) return { ok: false, error: NO_PARENT };
-	const hc = hcPath();
-	if (!hc) return { ok: false, error: "hc executable not found" };
-	const ls = await exec(hc, ["ls", "--all", "--json", ...labelArgs(labels)], OPTIONS);
-	if (ls.code !== 0) return { ok: false, error: failure(ls) };
+	const children = await listChildren(exec, name, labels, true);
+	if (!children.ok) return children;
 	const ended: string[] = [];
-	for (const terminal of childrenNamed(parseJson(ls.stdout), parent, name)) {
-		const error = await endTerminal(exec, hc, terminal);
+	for (const terminal of children.terminals) {
+		const error = await endTerminal(exec, children.hc, terminal);
 		if (error) return { ok: false, error: `${terminal} did not end: ${error}` };
 		ended.push(terminal);
 	}
 	return { ok: true, ended };
 }
 
+/** Where a new child's pane goes: `right` of `pane`, or `down` below it. */
+export interface ChildPlace {
+	pane: string;
+	side: SplitDirection;
+}
+
+/** A terminal's number in its core: hc numbers terminals in the order they start. */
+const terminalNumber = (address: string) => Number(/t(\d+)$/.exec(address)?.[1] ?? -1);
+
 /**
- * Start `launch` as a child of this terminal and show it, in a pane named after it, on the `place`
- * side of this terminal's pane. Focus stays in this terminal's pane. A child that exits right
- * away, or gets no pane, is ended and removed.
+ * Where `parent`'s next child goes in a `herdr-app ls` listing: below the pane of its newest child
+ * that has one, so the children stack in one column and `parent` keeps its width, else to the
+ * right of `parent`'s own pane. Undefined when `parent` has no pane. `except` is a child to leave
+ * out, the one being placed.
  */
-export async function openChild(exec: Exec, launch: ChildLaunch, place: SplitDirection): Promise<ChildResult> {
+export function childPlace(listing: any, parent: string, except?: string): ChildPlace | undefined {
+	const own = listedTerminal(listing, parent);
+	if (!own) return undefined;
+	const shown = own.sub_agents
+		.filter((child) => child !== except)
+		.map((child) => ({ child, pane: listedTerminal(listing, child)?.pane }))
+		.filter((entry): entry is { child: string; pane: string } => entry.pane !== undefined)
+		.sort((a, b) => terminalNumber(b.child) - terminalNumber(a.child));
+	return shown.length ? { pane: shown[0].pane, side: "down" } : { pane: own.pane, side: "right" };
+}
+
+/**
+ * Start `launch` as a child of this terminal and show it, in a pane named after it, as `childPlace`
+ * says: to the right of this terminal's pane, or below its newest child's pane. Focus stays in
+ * this terminal's pane. A child that exits right away, or gets no pane, is ended and removed.
+ */
+export async function openChild(exec: Exec, launch: ChildLaunch): Promise<ChildResult> {
 	const parent = process.env.HC_TERMINAL_ID;
 	if (!parent) return { ok: false, error: NO_PARENT };
 	const hc = hcPath();
@@ -100,10 +165,11 @@ export async function openChild(exec: Exec, launch: ChildLaunch, place: SplitDir
 	const app = herdrAppPath();
 	if (!app) return { ok: false, error: "herdr-app executable not found" };
 
-	const listed = async (terminal: string) => {
+	const listing = async () => {
 		const ls = await exec(app, ["ls"], OPTIONS);
-		return ls.code === 0 ? listedTerminal(parseJson(ls.stdout), terminal) : undefined;
+		return ls.code === 0 ? parseJson(ls.stdout) : undefined;
 	};
+	const listed = async (terminal: string) => listedTerminal(await listing(), terminal);
 	const parentPane = (await listed(parent))?.pane;
 	if (!parentPane) return { ok: false, error: `could not find the Herdr pane for terminal ${parent}` };
 
@@ -116,10 +182,13 @@ export async function openChild(exec: Exec, launch: ChildLaunch, place: SplitDir
 	};
 
 	// terminal.keep needs the window to know the terminal, and places it beside the focused pane.
-	const known = await waitFor(async () => ((await listed(parent))?.sub_agents.includes(terminal) ? true : undefined));
-	if (!known) return end(`${terminal} started, but Herdr did not list it within ${HERDR_WAIT_MS / 1000}s`);
-	await exec(app, ["do", "pane.focus", JSON.stringify({ pane: parentPane })], OPTIONS);
-	const keep = await exec(app, ["do", "terminal.keep", JSON.stringify({ terminal, place })], OPTIONS);
+	const place = await waitFor(async () => {
+		const now = await listing();
+		return listedTerminal(now, parent)?.sub_agents.includes(terminal) ? childPlace(now, parent, terminal) : undefined;
+	});
+	if (!place) return end(`${terminal} started, but Herdr did not list it within ${HERDR_WAIT_MS / 1000}s`);
+	await exec(app, ["do", "pane.focus", JSON.stringify({ pane: place.pane })], OPTIONS);
+	const keep = await exec(app, ["do", "terminal.keep", JSON.stringify({ terminal, place: place.side })], OPTIONS);
 	if (keep.code !== 0 || parseJson(keep.stdout)?.error) return end(`${terminal} started, but got no pane: ${failure(keep)}`);
 	const pane = await waitFor(async () => (await listed(terminal))?.pane);
 	// Herdr focuses the pane it placed; hand focus back.
