@@ -130,14 +130,39 @@ export function onReport(watch: ReportWatch, read: Read, doc: { value: unknown; 
 	return { agent, terminal: read.terminal, state: report.state, text: report.text };
 }
 
+/** How each state reads: in the note the person sees, and in the message to Main's model. */
+const STATE_WORDS: Record<ReportState, { note: string; message: string }> = {
+	done: { note: "is done", message: "is done" },
+	stuck: { note: "is stuck", message: "is stuck and needs the person" },
+};
+
 /** A note's parts, for a caller that styles them: `reviewer`, `is done:`, then the report's text, whole and as one line. */
 export function noteParts(note: Note): { agent: string; status: string; text: string; line: string } {
 	const text = note.text.trim();
-	return { agent: note.agent, status: text ? `is ${note.state}:` : `is ${note.state}.`, text, line: text.replace(/\s+/g, " ") };
+	const { note: said } = STATE_WORDS[note.state];
+	return { agent: note.agent, status: text ? `${said}:` : `${said}.`, text, line: text.replace(/\s+/g, " ") };
 }
 
 /** The note as one line: `reviewer is done: <text>`, the text's lines run together. */
 export function noteLine(note: Note): string {
 	const { agent, status, line } = noteParts(note);
 	return [agent, status, line].filter(Boolean).join(" ");
+}
+
+/** The custom message a report reaches Main's model as, with the person's next prompt. */
+export const REPORT_MESSAGE = "agent-report-message";
+
+/**
+ * The message that hands `note` to Main's model. Pi shows it nowhere: the note already showed.
+ * It says who reported, so the model takes it as an agent's report, not as the person's words.
+ */
+export function reportMessage(note: Note): { customType: string; content: string; display: false; details: Note } {
+	const { agent, state, text, terminal } = note;
+	const body = text.trim() || "(no text)";
+	return {
+		customType: REPORT_MESSAGE,
+		content: `Report from ${agent}, an agent the person started with /agent beside you (terminal ${terminal}); it ${STATE_WORDS[state].message}:\n\n${body}`,
+		display: false,
+		details: note,
+	};
 }

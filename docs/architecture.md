@@ -56,7 +56,7 @@ Build on these before writing new machinery.
 | Know what it is doing | Pi reports its state to Herdr itself (OSC 7501): `working`, `blocked`, `done`, `error`, `idle` |
 | Wait for it | `hc wait <t>`, `hc wait --children all`, `hc events`; never sleep or poll |
 | Talk to it | `hc send <t> <text>` |
-| Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, never typed into Main |
+| Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, then hands it to Main's next prompt with `pi.sendMessage(..., { deliverAs: "nextTurn" })`, never typed into Main |
 | Read it | `hc read <t>` |
 | Stop it | `hc kill <t>`, then `hc rm <t>`; closing its pane ends it too |
 | Mark it | `hc label <t> k=v`; Herdr's own labels use the `herdr.` prefix, ours use `factory.` |
@@ -64,6 +64,9 @@ Build on these before writing new machinery.
 | Commands and tools inside Pi | `pi.registerCommand`, `pi.registerTool`, `pi.sendMessage`, `pi.appendEntry` |
 | Know a Pi turn is final | the `agent_settled` event |
 | A private copy of everything | the lab: its own core (`HC_SESSION`), app home (`HERDR_APP_HOME`) and Pi profile |
+
+A result the person asked for and waits on, such as a lab run, is one displayed custom message (`pi.sendMessage` with `triggerTurn: false`) with its own renderer.
+A result that arrives on its own while the person may be typing or Main may be replying, such as an agent's report, is a note (`pi.appendEntry`, shown at once, even mid-reply) and a hidden `nextTurn` message for the model, so it never lands inside a reply or starts one.
 
 ## Agents
 

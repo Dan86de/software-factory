@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { newReportWatch, noteLine, onEvent, onReport, parseReport, type Read, type ReportWatch } from "../extensions/agent/reports.ts";
+import { newReportWatch, noteLine, onEvent, onReport, parseReport, type Read, REPORT_MESSAGE, type ReportWatch, reportMessage } from "../extensions/agent/reports.ts";
 import { ROOT } from "./pi-rpc.ts";
 
 const [snapshot, created, reviewerDone, elsewhere, helper, reviewerStuck, finished, removed] = readFileSync(
@@ -112,4 +112,31 @@ test("only a document an agent_report wrote is a report", () => {
 	assert.equal(parseReport({ state: "working", text: "x" }), undefined);
 	assert.equal(parseReport({ state: "done" }), undefined);
 	assert.equal(noteLine({ agent: "reviewer", terminal: "t5", state: "done", text: "  " }), "reviewer is done.");
+	assert.match(reportMessage({ agent: "reviewer", terminal: "t5", state: "done", text: "  " }).content, /it is done:\n\n\(no text\)$/);
+});
+
+test("one report becomes one message for Main's next prompt, hidden, saying who reported", () => {
+	const reports = following();
+	const note = onReport(reports, onEvent(reports, reviewerDone)[0], { value: DONE, version: 1 })!;
+
+	assert.deepEqual(reportMessage(note), {
+		customType: REPORT_MESSAGE,
+		content: `Report from reviewer, an agent the person started with /agent beside you (terminal t5); it is done:\n\n${DONE.text}`,
+		display: false,
+		details: note,
+	});
+});
+
+test("several reports become one message each", () => {
+	const reports = following();
+	const reads = [reviewerDone, elsewhere, helper, reviewerStuck].flatMap((record) => onEvent(reports, record));
+	const docs = [
+		{ value: DONE, version: 1 },
+		{ value: STUCK, version: 2 },
+	];
+	const messages = reads.map((read, i) => onReport(reports, read, docs[i])).flatMap((note) => (note ? [reportMessage(note).content] : []));
+
+	assert.equal(messages.length, 2);
+	assert.match(messages[0], /^Report from reviewer, .* it is done:\n\nTwo findings:/);
+	assert.match(messages[1], /^Report from reviewer, .* it is stuck and needs the person:\n\nWhich branch should I review\?$/);
 });
