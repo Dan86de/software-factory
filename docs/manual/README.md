@@ -36,6 +36,7 @@ Only user paths, commands, state and what proves it: no implementation details.
 ## Features
 
 - [The /agent command](./agent.md): putting an agent to work in a Herdr pane beside your Pi, from its agent file, giving it more work, and stacking a second agent below the first.
+- [Picking an agent](./agent-picker.md): `/agent` alone, listing the built-in agents and your own from `~/.agents/agents/` with their descriptions, and starting the one you pick with no task.
 - [One-off agents, --work and skills](./agent-one-off.md): trying an agent with no file on your Pi's model and read-only tools, giving an agent write tools with `--work`, and running a skill in an agent with `/skill:<name>`.
 - [Reports from an agent](./agent-report.md): an agent's report as a one-line note in the Pi that started it and in its model's next prompt, never interrupting a reply or a draft, and a note when an agent stops without one.
 - [Ending an agent](./agent-end.md): `/agent stop`, closing the agent's pane, and closing the Pi that started it.
