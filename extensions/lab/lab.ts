@@ -445,7 +445,9 @@ export function gitState(root: string): GitState {
 	try {
 		const index = join(scratch, "index");
 		const real = git(["rev-parse", "--path-format=absolute", "--git-path", "index"]).out;
-		if (real && existsSync(real)) copyFileSync(real, index);
+		// Keep the index's own timestamp: git reads a file changed in the same moment the index was
+		// written by its content, not its stat, and a fresh timestamp would hide that change.
+		if (real && existsSync(real)) cpSync(real, index, { preserveTimestamps: true });
 		const env = { ...process.env, GIT_INDEX_FILE: index };
 		// Unknown is not clean: with no tree, the project counts as changed and never matches a copy.
 		const tree = git(["add", "--update"], env).ok ? git(["write-tree"], env).out : "";

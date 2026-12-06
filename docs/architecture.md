@@ -55,7 +55,8 @@ Build on these before writing new machinery.
 | Give a feature its own place | `herdr-app do space.new --name <slug> --folder <worktree> --focus false`, one tab per session, `tab.settle` when it is finished |
 | Know what it is doing | Pi reports its state to Herdr itself (OSC 7501): `working`, `blocked`, `done`, `error`, `idle` |
 | Wait for it | `hc wait <t>`, `hc wait --children all`, `hc events`; never sleep or poll |
-| Talk to it | `hc send <t> <text>`; an agent reports with `hc send <parent>`, which arrives tagged `<hc from="t7 name">` |
+| Talk to it | `hc send <t> <text>` |
+| Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, never typed into Main |
 | Read it | `hc read <t>` |
 | Stop it | `hc kill <t>`, then `hc rm <t>`; closing its pane ends it too |
 | Mark it | `hc label <t> k=v`; Herdr's own labels use the `herdr.` prefix, ours use `factory.` |
@@ -79,8 +80,9 @@ tools: read, grep, find, ls, bash
 ---
 
 Run the review-change skill on the diff you are given.
-Report with hc send to the terminal that started you when you are done or stuck.
 ```
+
+The launcher adds one line to every job: call `agent_report` when done or stuck.
 
 Agents come from three places, and a later one replaces an earlier one with the same name:
 

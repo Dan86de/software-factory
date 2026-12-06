@@ -9,13 +9,22 @@
  * `/agent stop <name>` ends that agent and removes it from Herdr, which closes its pane. Closing
  * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent.
  *
+ * An agent reports with its `agent_report` tool, which only Pis the launcher started have. Each
+ * report shows here as a one-line note in the conversation, kept out of the model's context: it
+ * interrupts no reply, leaves the editor alone and starts nothing.
+ *
  * Usage: /agent <name> [task] | /agent stop <name>
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+import { type Following, writeDoc } from "../herdr/api.ts";
 import { endChild, openChild } from "../herdr/child.ts";
 import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
 import { BUILT_IN_AGENTS, findAgent, STOP } from "./agents.ts";
-import { agentLabels, launchCommand } from "./launch.ts";
+import { followReports } from "./follow.ts";
+import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
+import { type Note, noteParts, type Report, REPORT_STATES, reportDoc } from "./reports.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
 const USAGE = `Usage: /agent <name> [task], ${EXAMPLE}; /agent stop <name> ends it`;
@@ -32,9 +41,66 @@ function parseArgs(raw: string): Args | undefined {
 	return { stop: false, name: match[1], task: rest };
 }
 
+/** The custom entry a report note is: in the conversation, never in the model's context. */
+const NOTE_ENTRY = "agent-report";
+
+/** A note on one line, cut to the pane's width; expanded (ctrl+o), the report's whole text. */
+function noteView(note: Note, expanded: boolean, theme: Theme): Component {
+	const { agent, status, text, line } = noteParts(note);
+	const head = `${theme.fg("accent", agent)} ${theme.fg("muted", status)}`;
+	if (expanded) return new Text(`\n${head}${text ? `\n${text}` : ""}`, 1, 0);
+	const styled = line ? `${head} ${theme.fg("muted", line)}` : head;
+	return { render: (width) => ["", ` ${truncateToWidth(styled, Math.max(1, width - 2))}`], invalidate() {} };
+}
+
 export default function (pi: ExtensionAPI) {
 	/** One agent starts at a time: a second /agent while one is starting is refused. */
 	let starting = false;
+
+	pi.registerEntryRenderer<Note>(NOTE_ENTRY, (entry, { expanded }, theme) => (entry.data ? noteView(entry.data, expanded, theme) : undefined));
+
+	// Every Pi in the Herdr app hears its agents' reports, from the moment its session starts.
+	let following: Following | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		const parent = process.env.HC_TERMINAL_ID;
+		if (detectHerdr() !== "app" || !parent) return;
+		following?.stop();
+		let lastTrouble = "";
+		following = followReports(
+			parent,
+			(note) => pi.appendEntry<Note>(NOTE_ENTRY, note),
+			(why) => {
+				if (why !== lastTrouble) ctx.ui.notify(`Agent reports: ${why}`, "warning");
+				lastTrouble = why;
+			},
+		);
+	});
+	pi.on("session_shutdown", () => {
+		following?.stop();
+		following = undefined;
+	});
+
+	// Only a Pi the launcher started is an agent, and only an agent reports.
+	if (process.env[REPORT_ENV]) {
+		pi.registerTool({
+			name: REPORT_TOOL,
+			label: "Report",
+			description:
+				'Leave your report for the Pi that started you: state "done" when the task is finished, "stuck" when you need the person; text says what you found or what you need. It shows there as a note. Call it once per task, at the end.',
+			promptSnippet: "Report to the Pi that started you when you are done or stuck",
+			parameters: Type.Object({
+				state: Type.Union(REPORT_STATES.map((state) => Type.Literal(state))),
+				text: Type.String({ description: "What you found, or what you need from the person." }),
+			}),
+			async execute(_call, params) {
+				const terminal = process.env.HC_TERMINAL_ID;
+				if (!terminal) throw new Error("This Pi is not running in an hc terminal (no HC_TERMINAL_ID), so there is no Pi to report to.");
+				const report: Report = { state: params.state, text: params.text };
+				await writeDoc(reportDoc(terminal), report);
+				return { content: [{ type: "text", text: "Reported: it shows as a note in the Pi that started you." }], details: {} };
+			},
+		});
+	}
 
 	pi.registerCommand("agent", {
 		description: `Put an agent to work in a pane beside this one. ${EXAMPLE}`,
