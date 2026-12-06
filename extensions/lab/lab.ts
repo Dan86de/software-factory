@@ -706,7 +706,8 @@ function paneNamed(id: string, name: string): LabPane {
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
-function screen(id: string, terminal: string, history = 0): string {
+/** What `terminal` in the lab's core shows, with `history` lines from above it, as plain text. */
+export function screen(id: string, terminal: string, history = 0): string {
 	return hc(id, ["read", terminal, "--lines", String(history)], { check: false, timeout: 15_000 }).replace(ANSI, "");
 }
 

@@ -19,8 +19,8 @@ export interface HcCore {
 	stop(): void;
 }
 
-/** Starts a core, with `notes = false` as the lab's core has. Throws when hc is not installed. */
-export function startCore(): HcCore {
+/** Starts a core, with `notes = false` as the lab's core has, and `extra` in its environment. Throws when hc is not installed. */
+export function startCore(extra: Record<string, string> = {}): HcCore {
 	const hc = hcPath();
 	if (!hc) throw new Error("hc not found: the tests that need a private hc core need hc on PATH or in ~/.local/bin");
 	// The core's socket lives in its state folder, and a socket path must stay short: /tmp, not $TMPDIR.
@@ -29,7 +29,7 @@ export function startCore(): HcCore {
 	mkdirSync(join(dir, "config", "herdr-core"), { recursive: true });
 	writeFileSync(join(dir, "config", "herdr-core", "config.toml"), "notes = false\n");
 
-	const env: NodeJS.ProcessEnv = { ...withoutHerdr(), HC_SESSION: session, XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "config"), HERDR_APP_HOME: join(dir, "app") };
+	const env: NodeJS.ProcessEnv = { ...withoutHerdr(), HC_SESSION: session, XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "config"), HERDR_APP_HOME: join(dir, "app"), ...extra };
 
 	const run = (args: string[], check = true) => {
 		const options = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;

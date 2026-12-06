@@ -1,6 +1,7 @@
 /**
- * The lab agent's tools. /lab starts it as a headless Pi with only these tools (--no-extensions,
- * --tools allowlist) in an empty folder: it cannot read files, run a shell or reach the web.
+ * The lab agent's tools. The lab starts the built-in `driver` agent (agents/driver/agent.md) as an
+ * interactive Pi in its own core with only these tools (--no-extensions, --tools allowlist) in an
+ * empty folder: it cannot read files, run a shell or reach the web.
  * It can only drive the lab the way a person would and report what the lab showed it.
  *
  * Not auto-discovered: Pi loads only index.ts from an extension folder.

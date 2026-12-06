@@ -48,10 +48,17 @@ const NO_PARENT = "not running in a Herdr app terminal (no HC_TERMINAL_ID)";
 
 const labelArgs = (labels: Record<string, string> = {}) => Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
 
+/** The `hc run` arguments that start `launch` in the background under `owner` (`--parent <t>` or `--no-parent`), with no notes to a parent. */
+const runArgs = (launch: ChildLaunch, owner: string[]) => ["run", "--bg", "--json", "--name", launch.name, "--cwd", launch.cwd, ...owner, "--no-notify", ...labelArgs(launch.labels), "--", ...withEnv(launch.argv, launch.env)];
+
 /** The `hc run` arguments that start `launch` as a child of `parent`, in the background, with no notes to the parent. */
-export function childRunArgs(launch: ChildLaunch, parent: string): string[] {
-	return ["run", "--bg", "--json", "--name", launch.name, "--cwd", launch.cwd, "--parent", parent, "--no-notify", ...labelArgs(launch.labels), "--", ...withEnv(launch.argv, launch.env)];
-}
+export const childRunArgs = (launch: ChildLaunch, parent: string): string[] => runArgs(launch, ["--parent", parent]);
+
+/**
+ * The `hc run` arguments that start `launch` in the background as a terminal of its own, with no
+ * parent, even when they run in a terminal: it ends only when it is ended, and gets no pane.
+ */
+export const detachedRunArgs = (launch: ChildLaunch): string[] => runArgs(launch, ["--no-parent"]);
 
 /** Ends `terminal`'s program (`hc kill` waits for it, escalating past a program that ignores the hangup) and removes its record. */
 async function endTerminal(exec: Exec, hc: string, terminal: string): Promise<string | undefined> {
