@@ -19,6 +19,9 @@ export const REPORT_TOOL = "agent_report";
 /** The line the launcher adds to every job, so the agent knows how its work gets back to Main. */
 export const REPORT_LINE = `When you are done, or stuck and need the person, call ${REPORT_TOOL} once with state "done" or "stuck" and a short text saying what you found or what you need; that is how your work reaches the Pi that started you.`;
 
+/** The hc labels on every agent's terminal, so `/agent stop` ends agents only. */
+export const agentLabels = (name: string): Record<string, string> => ({ "factory.agent": name });
+
 export interface Launch {
 	/** The program and its arguments, the current Pi's full path first. */
 	argv: string[];
