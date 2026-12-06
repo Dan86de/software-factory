@@ -23,6 +23,7 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
@@ -30,12 +31,12 @@ import {
 	rmdirSync,
 	renameSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative } from "node:path";
+import { hcPath, herdrAppPath, hcSync, inFolder, parseJson, type RunOptions, runSync } from "../herdr/herdr.ts";
 import type { DriverOutcome, Plan } from "./checks.ts";
 
 export const LAB_HOME = join(homedir(), ".lab");
@@ -168,19 +169,6 @@ export function wasCaptured(id: string, quote: string): boolean {
 
 // ---------- environment ----------
 
-export function findExecutable(name: string, extra: string[] = []): string | undefined {
-	const fromPath = (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, name));
-	return [...fromPath, ...extra].find((candidate) => {
-		try {
-			return statSync(candidate).isFile();
-		} catch {
-			return false;
-		}
-	});
-}
-
-export const hcPath = () => findExecutable("hc", [join(homedir(), ".local", "bin", "hc")]);
-
 /** The caller's environment without anything that names another Herdr core, window or Pi profile, plus the lab's own. */
 export function labEnv(id: string): Record<string, string> {
 	const env: Record<string, string> = {};
@@ -211,42 +199,12 @@ export function labEnv(id: string): Record<string, string> {
 	};
 }
 
-interface RunOptions {
-	timeout?: number;
-	check?: boolean;
-	cwd?: string;
-}
+/** A program in the lab's environment, or in this process's when there is no lab yet (`id` undefined). */
+const run = (id: string | undefined, cmd: string, args: string[], options?: RunOptions) =>
+	runSync(cmd, args, { ...options, env: id ? labEnv(id) : process.env });
 
-function run(id: string | undefined, cmd: string, args: string[], { timeout = 30_000, check = true, cwd }: RunOptions = {}) {
-	const result = spawnSync(cmd, args, {
-		env: id ? labEnv(id) : process.env,
-		encoding: "utf8",
-		timeout,
-		cwd: cwd ?? homedir(),
-		maxBuffer: 64 << 20,
-	});
-	if (check && (result.error || result.status !== 0)) {
-		const why = (result.error?.message || result.stderr || result.stdout || `exit ${result.status}`).trim();
-		throw new Error(`${basename(cmd)} ${args.slice(0, 2).join(" ")}: ${why.slice(0, 500)}`);
-	}
-	return result.stdout ?? "";
-}
-
-/** hc and herdr-app print one JSON document, or JSON lines (a receipt, then the result): take the last. */
-function parseJson(text: string): any {
-	const trimmed = text.trim();
-	try {
-		return JSON.parse(trimmed);
-	} catch {
-		try {
-			return JSON.parse(trimmed.split("\n").filter(Boolean).at(-1) ?? "");
-		} catch {
-			return undefined;
-		}
-	}
-}
-
-const hc = (id: string, args: string[], options?: RunOptions) => run(id, hcPath() ?? "hc", args, options);
+/** hc in the lab's core. */
+const hc = (id: string, args: string[], options?: RunOptions) => hcSync(args, { ...options, env: labEnv(id) });
 function app(id: string, args: string[], options?: RunOptions) {
 	const bin = readRun(id)?.app?.bin;
 	if (!bin) throw new Error(`${id} has no Herdr Lab window`);
@@ -272,7 +230,7 @@ export function sourceApp(): string {
 	const candidates = MAC ? [join(homedir(), "Applications", "Herdr.app"), "/Applications/Herdr.app"] : [];
 	const found = candidates.find((candidate) => existsSync(candidate));
 	if (found) return found;
-	const cli = findExecutable("herdr-app", [join(homedir(), ".local", "bin", "herdr-app")]);
+	const cli = herdrAppPath();
 	if (!cli) throw new Error("the Herdr desktop app was not found (Herdr.app, or herdr-app on PATH)");
 	if (!MAC) return cli;
 	const real = realpathSync(cli);
@@ -483,19 +441,29 @@ function stamp(date: Date): string {
 
 /**
  * The commit, the branch, whether tracked files differ from the commit, and the tree of tracked
- * files as they are now. Read-only: `git stash create` writes a dangling commit object and
- * changes no ref, index or file.
+ * files as they are now. Read-only: it stages into a private copy of the index, so it writes only
+ * object files, changes no ref, index or file, and never waits on another git's index lock.
  */
 export function gitState(root: string): GitState {
-	const git = (...args: string[]) => {
-		const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
-		return result.status === 0 ? result.stdout.trim() : "";
+	const git = (args: string[], env?: NodeJS.ProcessEnv) => {
+		const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: env ?? process.env });
+		return { ok: result.status === 0, out: result.status === 0 ? result.stdout.trim() : "" };
 	};
-	const commit = git("rev-parse", "HEAD") || "no commit yet";
-	const branch = git("symbolic-ref", "--short", "-q", "HEAD") || "detached";
-	const stash = git("stash", "create");
-	const tree = git("rev-parse", `${stash || "HEAD"}^{tree}`);
-	return { commit, branch, dirty: Boolean(stash), tree };
+	const commit = git(["rev-parse", "HEAD"]).out || "no commit yet";
+	const branch = git(["symbolic-ref", "--short", "-q", "HEAD"]).out || "detached";
+	const head = git(["rev-parse", "HEAD^{tree}"]).out;
+	const scratch = mkdtempSync(join(tmpdir(), "lab-index-"));
+	try {
+		const index = join(scratch, "index");
+		const real = git(["rev-parse", "--path-format=absolute", "--git-path", "index"]).out;
+		if (real && existsSync(real)) copyFileSync(real, index);
+		const env = { ...process.env, GIT_INDEX_FILE: index };
+		// Unknown is not clean: with no tree, the project counts as changed and never matches a copy.
+		const tree = git(["add", "--update"], env).ok ? git(["write-tree"], env).out : "";
+		return { commit, branch, dirty: !tree || tree !== head, tree };
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
 }
 
 /** The Git project around cwd: its root, and where cwd sits inside it. */
@@ -798,8 +766,7 @@ export async function openPane(id: string, program: "shell" | "pi"): Promise<str
 	const from = before.at(-1);
 	if (!from?.pane) throw new Error("the lab has no pane to open beside");
 	const argv = program === "pi" ? record.pi : [process.env.SHELL || "/bin/sh", "-l"];
-	// pane.split has no folder argument: the folder goes in as data to a tiny shell, never as shell source.
-	const split = ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "lab", record.startDir, ...argv];
+	const split = inFolder(record.startDir, argv);
 	appJson(id, ["do", "pane.split", JSON.stringify({ pane: from.pane, direction: "right", argv: split })], { timeout: 20_000 });
 	const known = new Set(before.map((p) => p.terminal));
 	const opened = await until(() => panes(id).find((p) => !known.has(p.terminal)), 30, "the new pane");

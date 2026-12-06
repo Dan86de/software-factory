@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { exitCode, type Plan, planFromChecks, planFromFeature, verdictLine } from "./checks.ts";
 import { defaultModel, type Doctor, doctor, doctorRun } from "./doctor.ts";
-import { findExecutable, isLabId, listLabs, projectOf, stopLab } from "./lab.ts";
+import { findExecutable } from "../herdr/herdr.ts";
+import { isLabId, listLabs, projectOf, stopLab } from "./lab.ts";
 import { startVerify } from "./verify.ts";
 
 const HELP = `factory-lab - check a product in a private Herdr lab and keep the evidence

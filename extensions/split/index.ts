@@ -21,10 +21,9 @@ import {
 	TreeSelectorComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
+import { formatCommand, openPane, type PaneLaunch, type SplitDirection } from "../herdr/pane.ts";
 import { seedBridgeState } from "./bridge.ts";
-import { detectHerdr, findExecutable, formatCommand, openPane, type PaneLaunch, type SplitDirection } from "./herdr.ts";
 
 const NOTICE_TYPE = "split-notice";
 const PREVIEW_CHARS = 120;
@@ -389,30 +388,11 @@ function writeSplitSession(
 	return { file, id: manager.getSessionId() };
 }
 
-/**
- * The program this pi is running, so the split gets the same version. Looking `pi` up on
- * PATH can find a different install (e.g. a global npm pi ahead of the managed one).
- */
-function currentPiCommand(): string[] {
-	const script = process.argv[1];
-	// node/bun running pi's script (the managed launcher runs node_modules/.bin/pi, which has no extension).
-	if (script && existsSync(script) && /^(node|nodejs|bun)(\.exe)?$/i.test(basename(process.execPath))) {
-		return [process.execPath, script];
-	}
-	if (/^pi(\.exe)?$/i.test(basename(process.execPath))) return [process.execPath]; // single-binary build
-	return [findExecutable("pi") ?? "pi"];
-}
-
 /** Start the same pi in the new pane: this program, this PATH, and this pi's agent dir. */
 function piLaunch(cwd: string, sessionFile: string, args: SplitArgs): PaneLaunch {
-	const env: Record<string, string> = {};
-	for (const key of ["PATH", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"]) {
-		const value = process.env[key];
-		if (value) env[key] = value;
-	}
 	return {
 		cwd,
-		env,
+		env: piEnv(),
 		argv: [...currentPiCommand(), "--session", sessionFile],
 		message: args.message,
 		paneName: args.title,
@@ -486,7 +466,7 @@ export default function (pi: ExtensionAPI) {
 
 		ctx.ui.setStatus("split", "Split: opening pane…");
 		try {
-			const opened = await openPane(pi, piLaunch(ctx.cwd, created.file, args), args.direction);
+			const opened = await openPane(pi.exec.bind(pi), piLaunch(ctx.cwd, created.file, args), args.direction);
 			if (!opened.ok) {
 				ctx.ui.notify(`Split session saved, but the pane did not start: ${opened.error}\nStart it yourself:\n${manual}`, "error");
 				return;
