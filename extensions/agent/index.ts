@@ -19,7 +19,8 @@
  * `/skill:<name>` runs that skill in the agent.
  *
  * `/agent stop <name>` ends that agent and removes it from Herdr, which closes its pane. Closing
- * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent.
+ * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent, and
+ * this Pi ends them as it quits, when the terminal it ran in stays.
  *
  * An agent reports with its `agent_report` tool, which only Pis the launcher started have. Each
  * report shows here as a one-line note in the conversation at once, and reaches the model with the
@@ -33,17 +34,20 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type Following, writeDoc } from "../herdr/api.ts";
-import { endChild, openChild, runningChild, sendToChild } from "../herdr/child.ts";
+import { endChild, killLabelledChildren, openChild, runningChild, sendToChild } from "../herdr/child.ts";
 import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
 import { AGENT_DIRS, type AgentDefinition, agentName, findAgent, isOneOffName, listAgents, oneOffAgent, STOP, USER_AGENTS } from "./agents.ts";
 import { parseArgs, WORK } from "./args.ts";
 import { followReports } from "./follow.ts";
-import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
+import { AGENT_LABEL, agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
 import { type Note, noteParts, type Report, REPORT_STATES, reportDoc, reportMessage } from "./reports.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
 const USAGE = `Usage: /agent [--work] <name> [task], ${EXAMPLE}; /agent alone picks an agent; /agent [--work] <Name> <job> starts a one-off agent; /agent stop <name> ends it`;
 const NOT_IN_HERDR = "/agent runs in a pane of the Herdr app: this Pi is not in one.";
+
+/** Where this process keeps its report marker once it has taken it out of the environment. */
+const MARKER = Symbol.for("software-factory.agent");
 
 /** The custom entry a report note is: in the conversation, never in the model's context. */
 const NOTE_ENTRY = "agent-report";
@@ -92,13 +96,20 @@ export default function (pi: ExtensionAPI) {
 			},
 		);
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async (event) => {
 		following?.stop();
 		following = undefined;
+		// Agents end with this Pi, even when the terminal it ran in, such as a shell, stays.
+		if (event.reason === "quit" && detectHerdr() === "app") await killLabelledChildren(pi.exec.bind(pi), AGENT_LABEL);
 	});
 
-	// Only a Pi the launcher started is an agent, and only an agent reports.
-	if (process.env[REPORT_ENV]) {
+	// Only a Pi the launcher started is an agent, and only an agent reports. The marker is this
+	// Pi's alone: a Pi or a lab its shell starts is no agent, so nothing started from here inherits it.
+	// It is kept on the process, as Pi loads this extension again on /reload, /new and /resume.
+	const marked = globalThis as { [MARKER]?: string };
+	marked[MARKER] ??= process.env[REPORT_ENV] ?? "";
+	delete process.env[REPORT_ENV];
+	if (marked[MARKER]) {
 		pi.registerTool({
 			name: REPORT_TOOL,
 			label: "Report",

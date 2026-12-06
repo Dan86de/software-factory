@@ -11,7 +11,8 @@
  *   pastes the text and presses Enter, as a person typing in its pane would.
  *
  * - `endChild` ends it: `hc kill`, which waits until it has ended, then `hc rm`. Herdr closes the
- *   pane of a terminal that was killed.
+ *   pane of a terminal that was killed. `killLabelledChildren` ends every live child with a label, as a
+ *   Pi that quits ends its agents when the terminal it ran in stays.
  *
  * Programs run through the caller's `exec`, Pi's own `pi.exec`, so the Pi keeps drawing meanwhile.
  */
@@ -30,7 +31,7 @@ async function waitFor<T>(check: () => Promise<T | undefined>): Promise<T | unde
 }
 
 export interface ChildLaunch {
-	/** The terminal's name, unique among the core's live terminals. */
+	/** The terminal's name; when another live terminal of the core holds it, the child runs as `parentalName(name, parent)`. */
 	name: string;
 	/** Folder the program starts in. */
 	cwd: string;
@@ -68,10 +69,49 @@ async function endTerminal(exec: Exec, hc: string, terminal: string): Promise<st
 	return rm.code === 0 ? undefined : failure(rm);
 }
 
-/** The addresses of `parent`'s children named `name` in an `hc ls` listing: live ones, and finished ones too with `--all`. */
+/**
+ * The name `parent`'s child called `name` runs under when another terminal of the core already
+ * holds `name`: hc names are unique in a core, and two Pis may each start a child of one name.
+ */
+export const parentalName = (name: string, parent: string) => `${name.slice(0, 31 - parent.length)}-${parent}`;
+
+/** The addresses of `parent`'s children named `name`, or `parentalName(name, parent)`, in an `hc ls` listing: live ones, and finished ones too with `--all`. */
 export function childrenNamed(listing: any, parent: string, name: string): string[] {
 	const terminals: any[] = Array.isArray(listing?.terminals) ? listing.terminals : [];
-	return terminals.filter((t) => t?.parent === parent && t?.name === name && typeof t.address === "string").map((t) => t.address);
+	const names = [name, parentalName(name, parent)];
+	return terminals.filter((t) => t?.parent === parent && names.includes(t?.name) && typeof t.address === "string").map((t) => t.address);
+}
+
+/** This terminal's live children that carry the label `key`, with any value. */
+async function liveChildrenLabelled(exec: Exec, hc: string, parent: string, key: string): Promise<string[]> {
+	const ls = await exec(hc, ["ls", "--json"], OPTIONS);
+	const terminals: any[] = ls.code === 0 ? (parseJson(ls.stdout)?.terminals ?? []) : [];
+	const labelled: string[] = [];
+	for (const t of terminals) {
+		if (t?.parent !== parent || typeof t.address !== "string") continue;
+		// hc ls lists no labels: read each child's.
+		const get = await exec(hc, ["get", t.address, "--json"], OPTIONS);
+		const labels = get.code === 0 ? parseJson(get.stdout)?.labels : undefined;
+		if (labels && typeof labels === "object" && key in labels) labelled.push(t.address);
+	}
+	return labelled;
+}
+
+/**
+ * Ends every live child of this terminal that carries the label `key`, as hc ends them when this
+ * terminal ends: a Pi that quits ends the agents it started while the terminal it ran in stays.
+ * Their records stay, as after any end that was not `/agent stop`. Returns the terminals that did not end.
+ */
+export async function killLabelledChildren(exec: Exec, key: string): Promise<string[]> {
+	const parent = process.env.HC_TERMINAL_ID;
+	const hc = hcPath();
+	if (!parent || !hc) return [];
+	const failed: string[] = [];
+	for (const terminal of await liveChildrenLabelled(exec, hc, parent, key)) {
+		const kill = await exec(hc, ["kill", terminal, "--json"], OPTIONS);
+		if (kill.code !== 0) failed.push(terminal);
+	}
+	return failed;
 }
 
 /** This terminal's children called `name` that carry `labels`: live ones, and finished ones too with `all`. */
@@ -180,7 +220,11 @@ export async function openChild(exec: Exec, launch: ChildLaunch): Promise<ChildR
 	const parentPane = (await listed(parent))?.pane;
 	if (!parentPane) return { ok: false, error: `could not find the Herdr pane for terminal ${parent}` };
 
-	const run = await exec(hc, childRunArgs(launch, parent), OPTIONS);
+	let run = await exec(hc, childRunArgs(launch, parent), OPTIONS);
+	// Another Pi's child holds the name: run this one under a name of its own parent's.
+	if (run.code !== 0 && parseJson(run.stderr)?.error?.kind === "name_taken") {
+		run = await exec(hc, childRunArgs({ ...launch, name: parentalName(launch.name, parent) }, parent), OPTIONS);
+	}
 	const terminal = parseJson(run.stdout)?.address;
 	if (run.code !== 0 || typeof terminal !== "string") return { ok: false, error: failure(run) };
 	const end = async (error: string): Promise<ChildResult> => {

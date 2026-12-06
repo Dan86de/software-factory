@@ -10,7 +10,11 @@
  */
 import { type AgentDefinition, WORK_TOOLS } from "./agents.ts";
 
-/** Set to the agent's name in every Pi the launcher starts: it marks the Pis that are agents, the only ones to get `agent_report`. */
+/**
+ * Set to the agent's name in every Pi the launcher starts: it marks the Pis that are agents, the
+ * only ones to get `agent_report`. The agent's Pi removes it from its own environment once read,
+ * so no program it starts, another Pi or a lab, inherits it.
+ */
 export const REPORT_ENV = "FACTORY_AGENT";
 
 /** The tool an agent leaves its report with. */
@@ -56,7 +60,9 @@ export function launchCommand(
 	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, ...(work ? WORK_TOOLS : []), ...(report ? [REPORT_TOOL] : [])])].join(","));
 	argv.push("--append-system-prompt", report ? agentJob(agent) : agent.job, ...args);
 	const message = task?.trim();
-	if (message) argv.push("--", message);
+	// Pi takes a positional that starts with @ as a file to attach, not as a message: a task that
+	// mentions a file first goes in with a space before it, as the agent reads it all the same.
+	if (message) argv.push("--", message.startsWith("@") ? ` ${message}` : message);
 	return { argv, env: report ? { ...env, [REPORT_ENV]: agent.name } : { ...env } };
 }
 

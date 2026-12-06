@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BUILT_IN_AGENTS, findAgent } from "../extensions/agent/agents.ts";
+import { findAgent, LAB_AGENTS } from "../extensions/agent/agents.ts";
 import { followEvents } from "../extensions/herdr/api.ts";
 import { findExecutable } from "../extensions/herdr/herdr.ts";
 import type { RunRecord } from "../extensions/lab/lab.ts";
@@ -22,7 +22,7 @@ const record = (pi: string[], driverExtensions: string[] = [], model = "claude-b
 	({ id: "lab-a1b2c3", model, thinking: "low", pi, driverExtensions }) as RunRecord;
 
 test("the package ships the lab's driver as the built-in driver agent, with the lab's tools only", () => {
-	const driver = findAgent("driver", [BUILT_IN_AGENTS]);
+	const driver = findAgent("driver", [LAB_AGENTS]);
 	assert.equal(driver?.tools?.join(","), LAB_TOOLS);
 	assert.equal(driver?.model, undefined, "the lab gives the driver its run's model");
 	assert.match(driver!.job, /^# You are the lab agent/);
@@ -30,7 +30,7 @@ test("the package ships the lab's driver as the built-in driver agent, with the 
 
 test("the lab starts the driver agent through the launcher, as an interactive Pi with no parent and no report tool", () => {
 	const pi = ["/opt/node/bin/node", "/opt/pi/dist/cli.js"];
-	const job = findAgent("driver", [BUILT_IN_AGENTS])!.job;
+	const job = findAgent("driver", [LAB_AGENTS])!.job;
 	assert.deepEqual(driverRunArgs(record(pi, ["/x/bridge/index.ts"]), "Check these in the lab.", "/lab/driver"), [
 		"run",
 		"--bg",

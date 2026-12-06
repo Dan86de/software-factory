@@ -135,7 +135,7 @@ A verify run checks a product the way a user would, and keeps the evidence.
   `factory-lab verify` exits 0, 3 or 1 for those, and 2 when the lab could not finish.
 - Evidence goes to `<project>/.scratch/verify/<run>/`: `evidence.md`, the screenshots and `transcript.log`.
   The lab writes it before it stops, so an interrupted run still leaves evidence.
-- The lab agent is the built-in `driver` agent, started through the agent launcher on the run's model as an interactive Pi in a terminal of the lab's own core, with no parent and no pane.
+- The lab agent is the built-in `driver` agent, from `agents/lab/driver/agent.md`, which `/agent` neither lists nor starts, started through the agent launcher on the run's model as an interactive Pi in a terminal of the lab's own core, with no parent and no pane.
   The run follows it with `hc events`, ends it with `hc kill` and `hc rm` once `lab_report` is accepted, and keeps its screen in `transcript.log`.
 - `factory-lab doctor` is read-only: it checks herdr-core, the Herdr app, Pi, the model and the project, and with a lab ID that lab's core, window, owner and whether its copy is still the project as it is now.
 
