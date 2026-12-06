@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type AgentDefinition, agentName, BUILT_IN_AGENTS, findAgent, isOneOffName, oneOffAgent, parseAgentFile } from "../extensions/agent/agents.ts";
+import { type AgentDefinition, agentName, BUILT_IN_AGENTS, findAgent, isOneOffName, listAgents, oneOffAgent, parseAgentFile } from "../extensions/agent/agents.ts";
 import { parseArgs } from "../extensions/agent/args.ts";
 import { launchCommand, REPORT_ENV, REPORT_LINE } from "../extensions/agent/launch.ts";
 
@@ -69,6 +69,73 @@ test("an agent is found by its folder, and a file named for another agent is ref
 	assert.equal(findAgent("nobody", [dir]), undefined);
 	assert.equal(findAgent("../reviewer", [dir]), undefined);
 	assert.throws(() => findAgent("other", [dir]), /name "reviewer" does not match its folder "other"/);
+});
+
+test("built-in and user agents are listed by name, a user agent replacing a built-in of the same name", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "agents-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const user = join(root, "user");
+	const builtIn = join(root, "built-in");
+	const put = (dir: string, name: string, description: string) => {
+		mkdirSync(join(dir, name), { recursive: true });
+		writeFileSync(join(dir, name, "agent.md"), REVIEWER.replace("name: reviewer", `name: ${name}`).replace(/^description: .*$/m, `description: ${description}`));
+	};
+	put(builtIn, "reviewer", "The built-in reviewer.");
+	put(builtIn, "driver", "Drives the lab.");
+	put(user, "reviewer", "My own reviewer.");
+	put(user, "helper", "Helps.");
+	mkdirSync(join(user, "empty"));
+	writeFileSync(join(user, "notes.txt"), "not an agent");
+
+	const dirs = [user, builtIn];
+	const { agents, broken } = listAgents(dirs);
+	assert.deepEqual(
+		agents.map((agent) => [agent.name, agent.description, agent.source]),
+		[
+			["driver", "Drives the lab.", join(builtIn, "driver", "agent.md")],
+			["helper", "Helps.", join(user, "helper", "agent.md")],
+			["reviewer", "My own reviewer.", join(user, "reviewer", "agent.md")],
+		],
+	);
+	assert.deepEqual(broken, []);
+	assert.equal(findAgent("reviewer", dirs)?.description, "My own reviewer.");
+	assert.equal(findAgent("driver", dirs)?.description, "Drives the lab.");
+	assert.deepEqual(listAgents([join(root, "missing")]), { agents: [], broken: [] });
+});
+
+test("a broken agent file is reported, not listed, and hides the built-in of its name as /agent does", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "agents-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const user = join(root, "user");
+	const builtIn = join(root, "built-in");
+	mkdirSync(join(user, "reviewer"), { recursive: true });
+	writeFileSync(join(user, "reviewer", "agent.md"), "no front matter");
+	mkdirSync(join(builtIn, "reviewer"), { recursive: true });
+	writeFileSync(join(builtIn, "reviewer", "agent.md"), REVIEWER);
+
+	const { agents, broken } = listAgents([user, builtIn]);
+	assert.deepEqual(agents, []);
+	assert.equal(broken.length, 1);
+	assert.match(broken[0], /user\/reviewer\/agent\.md has no front matter/);
+	assert.throws(() => findAgent("reviewer", [user, builtIn]), /has no front matter/);
+});
+
+test("an agents folder that cannot be read is reported, and the other folders still listed", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "agents-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const user = join(root, "user");
+	const builtIn = join(root, "built-in");
+	writeFileSync(user, "a file where the folder should be");
+	mkdirSync(join(builtIn, "reviewer"), { recursive: true });
+	writeFileSync(join(builtIn, "reviewer", "agent.md"), REVIEWER);
+
+	const { agents, broken } = listAgents([user, builtIn]);
+	assert.deepEqual(
+		agents.map((agent) => agent.name),
+		["reviewer"],
+	);
+	assert.equal(broken.length, 1);
+	assert.match(broken[0], /user cannot be read: ENOTDIR/);
 });
 
 test("the package ships a reviewer agent", () => {

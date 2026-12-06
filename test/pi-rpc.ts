@@ -17,6 +17,8 @@ type RpcRecord = { id?: string; type?: string; success?: boolean; error?: string
 export interface PiRpc {
 	/** Sends one command and resolves with its response's data; rejects when Pi refuses it. */
 	send<T>(command: object): Promise<T>;
+	/** Writes one record that gets no response, such as an `extension_ui_response`. */
+	answer(record: object): void;
 	/** Resolves with the first record from now on that `match` accepts. */
 	next(match: (record: RpcRecord) => boolean): Promise<RpcRecord>;
 	/** Ends Pi and removes its folder. */
@@ -87,6 +89,9 @@ export function startPi(env: NodeJS.ProcessEnv = process.env, args: string[] = [
 			const record = await response;
 			if (!record.success) throw new Error(`pi refused the command: ${record.error}`);
 			return record.data as T;
+		},
+		answer(record: object) {
+			child.stdin.write(`${JSON.stringify(record)}\n`);
 		},
 		close() {
 			child.removeAllListeners("exit");

@@ -1,11 +1,13 @@
 /**
  * /agent - put an agent to work in a Herdr pane beside this Pi.
  *
- * `/agent <name> <task>` reads the agent file `agents/<name>/agent.md`, starts an interactive Pi
+ * `/agent <name> <task>` reads the agent file `<name>/agent.md`, the person's own in
+ * `~/.agents/agents/` before the package's built-in one in `agents/`, starts an interactive Pi
  * on that file's model, thinking level and tools with its job, as an hc child of this Pi, and
  * shows it in a pane to the right, or below the newest agent's pane when one is already open, so
  * this Pi keeps its width. The task is that Pi's first message, so it is already working when the
- * pane opens. Focus stays here.
+ * pane opens. Focus stays here. `/agent` alone shows the agents with their descriptions, and
+ * starts the one picked with no task.
  *
  * There is one agent per name: `/agent <name> <task>` while that agent runs sends it the task, as
  * if typed in its pane, and it keeps what it already knows. A fresh one is `/agent stop <name>`
@@ -25,7 +27,7 @@
  * starts nothing. An agent that goes blocked, errors or exits without reporting makes a note such
  * as `reviewer stopped without a report: blocked` the same way, and its screen reaches the model.
  *
- * Usage: /agent [--work] <name> [task] | /agent [--work] <Name> <job> | /agent stop <name>
+ * Usage: /agent | /agent [--work] <name> [task] | /agent [--work] <Name> <job> | /agent stop <name>
  */
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -33,14 +35,14 @@ import { Type } from "typebox";
 import { type Following, writeDoc } from "../herdr/api.ts";
 import { endChild, openChild, runningChild, sendToChild } from "../herdr/child.ts";
 import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
-import { type AgentDefinition, agentName, BUILT_IN_AGENTS, findAgent, isOneOffName, oneOffAgent, STOP } from "./agents.ts";
+import { AGENT_DIRS, type AgentDefinition, agentName, findAgent, isOneOffName, listAgents, oneOffAgent, STOP, USER_AGENTS } from "./agents.ts";
 import { parseArgs, WORK } from "./args.ts";
 import { followReports } from "./follow.ts";
 import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
 import { type Note, noteParts, type Report, REPORT_STATES, reportDoc, reportMessage } from "./reports.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
-const USAGE = `Usage: /agent [--work] <name> [task], ${EXAMPLE}; /agent [--work] <Name> <job> starts a one-off agent; /agent stop <name> ends it`;
+const USAGE = `Usage: /agent [--work] <name> [task], ${EXAMPLE}; /agent alone picks an agent; /agent [--work] <Name> <job> starts a one-off agent; /agent stop <name> ends it`;
 const NOT_IN_HERDR = "/agent runs in a pane of the Herdr app: this Pi is not in one.";
 
 /** The custom entry a report note is: in the conversation, never in the model's context. */
@@ -120,7 +122,32 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("agent", {
 		description: `Put an agent to work in a pane beside this one. ${EXAMPLE}`,
 		handler: async (raw, ctx) => {
-			const args = parseArgs(raw);
+			/** Whether this Pi is outside the Herdr app, saying so when it is. */
+			const outsideApp = () => {
+				if (detectHerdr() === "app") return false;
+				ctx.ui.notify(NOT_IN_HERDR, "error");
+				return true;
+			};
+			/** Whether /agent is still busy with an earlier call, saying so when it is. */
+			const waiting = () => {
+				if (!busy) return false;
+				ctx.ui.notify(`Wait: /agent is still ${busy}.`, "warning");
+				return true;
+			};
+			let args = parseArgs(raw);
+			if (!raw.trim()) {
+				if (outsideApp() || waiting()) return;
+				const { agents, broken } = listAgents(AGENT_DIRS);
+				if (broken.length) ctx.ui.notify(`Left out of the list, broken: ${broken.join("; ")}`, "error");
+				if (!agents.length) {
+					ctx.ui.notify(`There are no agents to pick: write one as ${USER_AGENTS}/<name>/agent.md. ${USAGE}`, "warning");
+					return;
+				}
+				const options = agents.map((agent) => `${agent.name} - ${agent.description}`);
+				const picked = agents[options.indexOf((await ctx.ui.select("Start an agent", options)) ?? "")];
+				if (!picked) return;
+				args = parseArgs(picked.name);
+			}
 			if (!args) {
 				ctx.ui.notify(USAGE, "warning");
 				return;
@@ -134,10 +161,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify("Usage: /agent stop <name>, e.g. /agent stop reviewer", "warning");
 					return;
 				}
-				if (detectHerdr() !== "app") {
-					ctx.ui.notify(NOT_IN_HERDR, "error");
-					return;
-				}
+				if (outsideApp()) return;
 				const name = agentName(args.name);
 				const ended = await endChild(pi.exec.bind(pi), name, agentLabels(name));
 				if (!ended.ok) ctx.ui.notify(`${name} did not stop: ${ended.error}`, "error");
@@ -148,7 +172,7 @@ export default function (pi: ExtensionAPI) {
 			const oneOff = isOneOffName(args.name);
 			let agent: AgentDefinition | undefined;
 			try {
-				agent = oneOff ? oneOffAgent(args.name, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, [BUILT_IN_AGENTS]) : findAgent(args.name, [BUILT_IN_AGENTS]);
+				agent = oneOff ? oneOffAgent(args.name, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, AGENT_DIRS) : findAgent(args.name, AGENT_DIRS);
 			} catch (error) {
 				const why = error instanceof Error ? error.message : String(error);
 				ctx.ui.notify(oneOff ? `No one-off agent started: ${why}.` : `The agent file is broken: ${why}`, oneOff ? "warning" : "error");
@@ -156,14 +180,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A running agent gets more work by its name even when no file has it: a one-off is `notes` once it runs.
 			const name = agent?.name ?? agentName(args.name);
-			if (detectHerdr() !== "app") {
-				ctx.ui.notify(NOT_IN_HERDR, "error");
-				return;
-			}
-			if (busy) {
-				ctx.ui.notify(`Wait: /agent is still ${busy}.`, "warning");
-				return;
-			}
+			if (outsideApp()) return;
+			if (waiting()) return;
 
 			const doing = (what: string) => {
 				busy = what;

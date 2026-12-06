@@ -34,13 +34,9 @@ It never holds a procedure: procedures are skills.
   spec/                       decisions, specs and slices (interview, write-spec, write-slices)
   docs/manual/                the feature map
   .agents/skills/verify/      how to drive this product like a user (make-verify)
-  .agents/agents/<name>/      optional: agents only this project has
-    agent.md                  frontmatter, then the job
-    expectations.md           what the lab holds the agent to
 ```
 
 A project joins the factory by having a verify skill and a feature map.
-`.agents/agents/` is not in the skills' file contract yet: add it there before any agent reads it.
 
 ## Herdr and Pi primitives
 
@@ -87,11 +83,13 @@ Run the review-change skill on the diff you are given.
 
 The launcher adds one line to every job: call `agent_report` when done or stuck.
 
-Agents come from three places, and a later one replaces an earlier one with the same name:
+Agents come from two places, and a later one replaces an earlier one with the same name:
 
-1. built in, in this package's `agents/`
-2. the user's, in `~/.agents/agents/`
-3. the project's, in `.agents/agents/<name>/agent.md`, only when Pi trusts the project
+1. built in, in this package's `agents/<name>/agent.md`
+2. the user's, in `~/.agents/agents/<name>/agent.md`
+
+`/agent` with no arguments lists them with their descriptions.
+A project holds no agents: skills reach project specifics through the project's files, so `/agent` reads no `.agents/agents/`, and the skills' file contract stays as it is.
 
 Planned built-ins, each running one skill:
 

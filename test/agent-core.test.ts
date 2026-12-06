@@ -3,6 +3,9 @@
  * core, as Main does in Herdr, sends a task to a real child terminal and stops one.
  */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { BUILT_IN_AGENTS } from "../extensions/agent/agents.ts";
 import { agentLabels } from "../extensions/agent/launch.ts";
@@ -13,17 +16,30 @@ import { type PiRpc, startPi } from "./pi-rpc.ts";
 let core: HcCore;
 let main: string;
 let pi: PiRpc;
+/** The Pi's home folder, never the person's: its `~/.agents/agents` holds the user agents below. */
+let home: string;
+
+/** Writes the user agent `name` into the test's home, from the built-in reviewer's file with another description. */
+function userAgent(name: string, description: string) {
+	const reviewer = readFileSync(join(BUILT_IN_AGENTS, "reviewer", "agent.md"), "utf8");
+	mkdirSync(join(home, ".agents", "agents", name), { recursive: true });
+	writeFileSync(join(home, ".agents", "agents", name, "agent.md"), reviewer.replace(/^name: .*$/m, `name: ${name}`).replace(/^description: .*$/m, `description: ${description}`));
+}
 
 before(() => {
+	home = mkdtempSync(join(tmpdir(), "agent-core-home-"));
+	userAgent("reviewer", "The user's own reviewer.");
+	userAgent("helper", "Helps.");
 	core = startCore();
 	// Main's terminal; the Pi under test says it runs there, so its agents are this terminal's children.
 	main = core.hc(["run", "--bg", "--name", "main", "--", "sleep", "600"]).address;
-	pi = startPi({ ...core.env, HC_TERMINAL_ID: main });
+	pi = startPi({ ...core.env, HOME: home, HC_TERMINAL_ID: main });
 });
 
 after(() => {
 	pi?.close();
 	core?.stop();
+	rmSync(home, { recursive: true, force: true });
 });
 
 /** A child of Main started as /agent starts one, running `program` (`sleep`) in place of Pi. */
@@ -134,6 +150,40 @@ test("--work is refused for a running agent and for /agent stop, and a one-off n
 	assert.equal(await agent("--work stop reviewer"), "--work is for starting an agent: /agent stop <name> takes only the name.");
 	assert.equal(await agent("stop reviewer"), "reviewer stopped.");
 	assert.equal(await agent("Notes"), "A one-off agent needs a job, e.g. /agent Notes summarise the open TODOs.");
-	assert.equal(await agent("Reviewer Look around."), `No one-off agent started: "Reviewer" would take the name of the agent file ${BUILT_IN_AGENTS}/reviewer/agent.md: start that agent with /agent reviewer, or give the one-off another name.`);
+	assert.equal(await agent("Reviewer Look around."), `No one-off agent started: "Reviewer" would take the name of the agent file ${join(home, ".agents", "agents")}/reviewer/agent.md: start that agent with /agent reviewer, or give the one-off another name.`);
 	assert.match(await agent("notes Look around."), /^There is no agent called notes; a one-off agent's name starts with a capital letter\./);
+});
+
+test("/agent alone lists the user's agents with their descriptions, a user agent replacing the built-in of its name; picking none does nothing, and picking a running one sends it no task", async () => {
+	const reviewer = startAgent("reviewer", ["cat"]);
+
+	// The prompt is answered only once the picker closes, so it is not awaited before the picker shows.
+	let prompted: Promise<unknown> = Promise.resolve();
+	const ask = () => {
+		const request = pi.next((record) => record.type === "extension_ui_request" && record.method === "select");
+		prompted = pi.send({ type: "prompt", message: "/agent" });
+		return request;
+	};
+
+	// Picking nothing starts nothing: the next note is the one for the next command.
+	const cancelled = await ask();
+	assert.equal(cancelled.title, "Start an agent");
+	assert.deepEqual(
+		(cancelled.options as string[]).filter((option) => /^(helper|reviewer) - /.test(option)),
+		["helper - Helps.", "reviewer - The user's own reviewer."],
+	);
+	const afterCancel = pi.next((record) => record.type === "extension_ui_request" && record.method === "notify");
+	pi.answer({ type: "extension_ui_response", id: cancelled.id, cancelled: true });
+	await prompted;
+	await pi.send({ type: "prompt", message: "/agent stop" });
+	assert.equal(String((await afterCancel).message), "Usage: /agent stop <name>, e.g. /agent stop reviewer");
+
+	// The reviewer runs, so picking it reaches the running one, with no task to send.
+	const picked = await ask();
+	const note = pi.next((record) => record.type === "extension_ui_request" && record.method === "notify");
+	pi.answer({ type: "extension_ui_response", id: picked.id, value: "reviewer - The user's own reviewer." });
+	await prompted;
+	assert.equal(String((await note).message), `reviewer is already running beside this pane as ${reviewer.address}; give it a task with /agent reviewer <task>.`);
+	assert.equal(core.hc(["read", reviewer.address]).text.trim(), "");
+	assert.equal(await agent("stop reviewer"), "reviewer stopped.");
 });

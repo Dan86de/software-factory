@@ -16,12 +16,19 @@
  *
  * Plain Node: no Pi imports, so the lab's driver can be started from a file too.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The agents this package ships, each in `agents/<name>/agent.md`. */
 export const BUILT_IN_AGENTS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents");
+
+/** The person's own agents, each in `~/.agents/agents/<name>/agent.md`. */
+export const USER_AGENTS = join(homedir(), ".agents", "agents");
+
+/** Where `/agent` looks, first match wins: a user agent replaces a built-in one of the same name. */
+export const AGENT_DIRS = [USER_AGENTS, BUILT_IN_AGENTS];
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -46,6 +53,9 @@ const NAME = /^[a-z0-9_-]{1,32}$/;
 /** `/agent stop <name>` ends an agent, so no agent can be called `stop`. */
 export const STOP = "stop";
 const KEYS = new Set(["name", "description", "model", "thinking", "tools"]);
+
+/** Where the agent called `name` lives in `dir`. */
+const agentFile = (dir: string, name: string) => join(dir, name, "agent.md");
 
 /** Reads one agent file's text. Throws with the file and the reason when it is not an agent file. */
 export function parseAgentFile(text: string, source: string): AgentDefinition {
@@ -106,7 +116,7 @@ export function oneOffAgent(typed: string, model: string | undefined, dirs: stri
 	const name = agentName(typed);
 	if (!isOneOffName(typed) || !NAME.test(name)) throw new Error(`a one-off agent's name, "${typed}", must be a capital letter, then up to 31 of a-z A-Z 0-9 - _`);
 	if (name === STOP) throw new Error(`"${typed}" is taken by /agent ${STOP}`);
-	const file = dirs.map((dir) => join(dir, name, "agent.md")).find((path) => existsSync(path));
+	const file = dirs.map((dir) => agentFile(dir, name)).find((path) => existsSync(path));
 	if (file) throw new Error(`"${typed}" would take the name of the agent file ${file}: start that agent with /agent ${name}, or give the one-off another name`);
 	return {
 		name,
@@ -118,11 +128,51 @@ export function oneOffAgent(typed: string, model: string | undefined, dirs: stri
 	};
 }
 
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** What `listAgents` found: the agents by name, and one line per agent file or folder it could not read. */
+export interface AgentList {
+	agents: AgentDefinition[];
+	broken: string[];
+}
+
+/**
+ * Every agent in `dirs`, sorted by name, each from the first of `dirs` that has a folder for it, as
+ * `findAgent` picks it. A broken file is listed under `broken` and hides the agents of that name in
+ * later dirs, as it does for `findAgent`, so the list never offers an agent `/agent` would refuse.
+ */
+export function listAgents(dirs: string[]): AgentList {
+	const names = new Set<string>();
+	const list: AgentList = { agents: [], broken: [] };
+	for (const dir of dirs) {
+		if (!existsSync(dir)) continue;
+		let entries: string[];
+		try {
+			entries = readdirSync(dir);
+		} catch (error) {
+			list.broken.push(`${dir} cannot be read: ${message(error)}`);
+			continue;
+		}
+		for (const name of entries) {
+			if (NAME.test(name) && existsSync(agentFile(dir, name))) names.add(name);
+		}
+	}
+	for (const name of [...names].sort()) {
+		try {
+			const agent = findAgent(name, dirs);
+			if (agent) list.agents.push(agent);
+		} catch (error) {
+			list.broken.push(message(error));
+		}
+	}
+	return list;
+}
+
 /** The agent called `name` in the first of `dirs` that has it, or undefined. Throws on a broken file. */
 export function findAgent(name: string, dirs: string[]): AgentDefinition | undefined {
 	if (!NAME.test(name)) return undefined;
 	for (const dir of dirs) {
-		const file = join(dir, name, "agent.md");
+		const file = agentFile(dir, name);
 		if (!existsSync(file)) continue;
 		const agent = parseAgentFile(readFileSync(file, "utf8"), file);
 		if (agent.name !== name) throw new Error(`${file}: name "${agent.name}" does not match its folder "${name}"`);
