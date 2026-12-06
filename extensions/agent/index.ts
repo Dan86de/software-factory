@@ -10,8 +10,9 @@
  * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent.
  *
  * An agent reports with its `agent_report` tool, which only Pis the launcher started have. Each
- * report shows here as a one-line note in the conversation, kept out of the model's context: it
- * interrupts no reply, leaves the editor alone and starts nothing.
+ * report shows here as a one-line note in the conversation at once, and reaches the model with the
+ * person's next prompt, oldest report first: it interrupts no reply, leaves the editor alone and
+ * starts nothing.
  *
  * Usage: /agent <name> [task] | /agent stop <name>
  */
@@ -24,7 +25,7 @@ import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
 import { BUILT_IN_AGENTS, findAgent, STOP } from "./agents.ts";
 import { followReports } from "./follow.ts";
 import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
-import { type Note, noteParts, type Report, REPORT_STATES, reportDoc } from "./reports.ts";
+import { type Note, noteParts, type Report, REPORT_STATES, reportDoc, reportMessage } from "./reports.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
 const USAGE = `Usage: /agent <name> [task], ${EXAMPLE}; /agent stop <name> ends it`;
@@ -68,10 +69,16 @@ export default function (pi: ExtensionAPI) {
 		let lastTrouble = "";
 		following = followReports(
 			parent,
-			(note) => pi.appendEntry<Note>(NOTE_ENTRY, note),
-			(why) => {
-				if (why !== lastTrouble) ctx.ui.notify(`Agent reports: ${why}`, "warning");
-				lastTrouble = why;
+			(note) => {
+				pi.appendEntry<Note>(NOTE_ENTRY, note);
+				// Queued for the person's next prompt, after any earlier report: it starts nothing.
+				pi.sendMessage(reportMessage(note), { deliverAs: "nextTurn" });
+			},
+			{
+				onTrouble: (why) => {
+					if (why !== lastTrouble) ctx.ui.notify(`Agent reports: ${why}`, "warning");
+					lastTrouble = why;
+				},
 			},
 		);
 	});
@@ -86,7 +93,7 @@ export default function (pi: ExtensionAPI) {
 			name: REPORT_TOOL,
 			label: "Report",
 			description:
-				'Leave your report for the Pi that started you: state "done" when the task is finished, "stuck" when you need the person; text says what you found or what you need. It shows there as a note. Call it once per task, at the end.',
+				'Leave your report for the Pi that started you: state "done" when the task is finished, "stuck" when you need the person; text says what you found or what you need. It shows there as a note at once, and reaches its model with the next prompt there. Call it once per task, at the end.',
 			promptSnippet: "Report to the Pi that started you when you are done or stuck",
 			parameters: Type.Object({
 				state: Type.Union(REPORT_STATES.map((state) => Type.Literal(state))),
@@ -97,7 +104,7 @@ export default function (pi: ExtensionAPI) {
 				if (!terminal) throw new Error("This Pi is not running in an hc terminal (no HC_TERMINAL_ID), so there is no Pi to report to.");
 				const report: Report = { state: params.state, text: params.text };
 				await writeDoc(reportDoc(terminal), report);
-				return { content: [{ type: "text", text: "Reported: it shows as a note in the Pi that started you." }], details: {} };
+				return { content: [{ type: "text", text: "Reported: it shows as a note in the Pi that started you, and reaches its model with the next prompt there." }], details: {} };
 			},
 		});
 	}

@@ -13,6 +13,7 @@ import { type Note, reportDoc } from "../extensions/agent/reports.ts";
 import { readDoc, writeDoc } from "../extensions/herdr/api.ts";
 import { childRunArgs } from "../extensions/herdr/child.ts";
 import { type HcCore, startCore } from "./hc-core.ts";
+import { PROBE_NOTE } from "./fixtures/model-probe/index.ts";
 import { ROOT, startPi } from "./pi-rpc.ts";
 
 const WAIT_MS = 10_000;
@@ -64,7 +65,7 @@ test("an agent's second report replaces its first, as a new version", async () =
 test("a document written as an agent's report arrives through hc events --children-of as one note", async () => {
 	const notes: Note[] = [];
 	const troubles: string[] = [];
-	const following = followReports(main, (note) => notes.push(note), (why) => troubles.push(why), core.env);
+	const following = followReports(main, (note) => notes.push(note), { onTrouble: (why) => troubles.push(why), env: core.env });
 	try {
 		const reviewer = startAgent("reviewer");
 		// A report in the same core from a terminal that is not Main's agent.
@@ -83,6 +84,34 @@ test("a document written as an agent's report arrives through hc events --childr
 	}
 });
 
+test("reports of several agents reach Main in the order they were written", async () => {
+	const notes: Note[] = [];
+	const agents = ["warm", "a", "b", "slow"].map(startAgent);
+	// The first report written, slow's, is the slowest to read, as a busy core can make it: the notes still come out in order.
+	const read = async (doc: string) => {
+		if (doc === reportDoc(agents[3])) await new Promise((resolve) => setTimeout(resolve, 500));
+		return readDoc(doc, core.env);
+	};
+	const following = followReports(main, (note) => notes.push(note), { env: core.env, read });
+	try {
+		// Once Main hears one agent, the others' reports are written back to back, out of the order they started in.
+		await reportUntil(agents[0], { state: "done", text: "warm-up" }, () => notes[0]);
+		notes.length = 0;
+		await writeDoc(reportDoc(agents[3]), { state: "done", text: "1" }, core.env);
+		await writeDoc(reportDoc(agents[1]), { state: "stuck", text: "2" }, core.env);
+		await writeDoc(reportDoc(agents[2]), { state: "done", text: "3" }, core.env);
+
+		for (const deadline = Date.now() + WAIT_MS; notes.length < 3 && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.deepEqual(
+			notes.map((note) => `${note.agent} ${note.text}`),
+			["slow 1", "a 2", "b 3"],
+		);
+		agents.forEach(endAgent);
+	} finally {
+		following.stop();
+	}
+});
+
 test("Main's Pi keeps an agent's report as a note entry in its conversation", async () => {
 	const pi = startPi({ ...core.env, HC_TERMINAL_ID: main });
 	try {
@@ -93,8 +122,55 @@ test("Main's Pi keeps an agent's report as a note entry in its conversation", as
 		});
 		assert.deepEqual(entry.data, { agent: "reviewer", terminal: reviewer, state: "stuck", text: "Which branch?" });
 		const { messageCount } = await pi.send<{ messageCount: number }>({ type: "get_state" });
-		assert.equal(messageCount, 0, "the report reached the model's context or started a turn");
+		assert.equal(messageCount, 0, "the report started a turn");
 		endAgent(reviewer);
+	} finally {
+		pi.close();
+	}
+});
+
+test("a report starts no turn, and the next prompt hands every report since the last one to the model, oldest first", async () => {
+	const pi = startPi({ ...core.env, HC_TERMINAL_ID: main }, ["-e", join(ROOT, "test", "fixtures", "model-probe"), "--model", "probe/probe"]);
+	const sent = async (prompt: string) => {
+		const note = pi.next((record) => record.type === "extension_ui_request" && String(record.message).startsWith(PROBE_NOTE));
+		const ended = pi.next((record) => record.type === "agent_end");
+		await pi.send({ type: "prompt", message: prompt });
+		const messages = JSON.parse(String((await note).message).slice(PROBE_NOTE.length)) as { role: string; text: string }[];
+		await ended;
+		return messages;
+	};
+	const notes = async () => {
+		const { entries } = await pi.send<{ entries: any[] }>({ type: "get_entries" });
+		return entries.filter((e) => e.type === "custom" && e.customType === "agent-report").map((e) => e.data.text);
+	};
+	try {
+		await pi.send({ type: "set_auto_retry", enabled: false });
+		const [reviewer, notesAgent] = [startAgent("reviewer"), startAgent("notes")];
+		await reportUntil(reviewer, { state: "done", text: "first report" }, async () => ((await notes()).length ? true : undefined));
+		await writeDoc(reportDoc(notesAgent), { state: "stuck", text: "second report" }, core.env);
+		await reportUntil(reviewer, { state: "done", text: "third report" }, async () => ((await notes()).includes("third report") ? true : undefined));
+		const shown = await notes();
+
+		const state = await pi.send<{ messageCount: number; isStreaming: boolean }>({ type: "get_state" });
+		assert.deepEqual([state.messageCount, state.isStreaming], [0, false], "a report started a turn");
+
+		const first = await sent("What did the agents say?");
+		assert.deepEqual(first[0], { role: "user", text: "What did the agents say?" });
+		const reports = first.slice(1);
+		assert.ok(reports.every((message) => message.role === "custom"));
+		assert.deepEqual(
+			reports.map((message) => message.text.split("\n\n")[1]),
+			shown,
+			"the model got other reports, or in another order, than the notes Main showed",
+		);
+		assert.match(reports[0].text, /^Report from reviewer, an agent the person started with \/agent beside you \(terminal t\w+\); it is done:/);
+		assert.ok(shown.includes("second report"), `notes: ${shown}`);
+		assert.ok(shown.indexOf("second report") < shown.indexOf("third report"));
+
+		const second = await sent("And now?");
+		assert.deepEqual(second.at(-1), { role: "user", text: "And now?" }, "a report was handed over twice");
+		endAgent(reviewer);
+		endAgent(notesAgent);
 	} finally {
 		pi.close();
 	}
