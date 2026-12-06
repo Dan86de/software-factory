@@ -16,7 +16,7 @@ There is no server to start: `factory-lab verify` starts the product, drives it 
 - Run `factory-lab` from PATH: it is on PATH in every shell Pi starts with this package installed, and elsewhere it is `bin/factory-lab` in the installed package's folder, which `pi list` shows.
   When the tree you changed is that folder, it is the same file, and that is fine: the run still checks the lab's copy of your tree, not the command that started it.
 - Never check the product by typing `/lab` or `/split` in your own Pi: only what the lab shows counts.
-- Run it from the root of the tree you changed.
+- Run it from the root of the tree you changed, or of this repository when you check it without a change.
   The lab copies that tree's tracked files as they are, uncommitted changes included, and its Pi loads the copy in place of the installed package (the evidence notes `this project is the Pi package software-factory`).
 - The run folder is `.scratch/verify/<run>/` in that tree, where `<run>` is a timestamp and six random characters.
   The command prints it first on stderr: `· lab lab-<id> is open; run <run> checks <n> things`.
@@ -41,6 +41,7 @@ factory-lab doctor lab-<id>        # one lab, while it runs
 It is read-only.
 In a terminal every line must start with `✓` and the last line must read `Ready.`.
 Piped, as from an agent's shell, it prints JSON instead: `"ok": true` at the top, and on every finding.
+A `lab` line running for another pid is another run going on at the same time, and does not stop yours; one `left behind` is stopped with `factory-lab stop <lab-id>`.
 For one lab it checks that the lab's core and window are up, that its owner process runs, and `build`: that the copy still matches the tree's tracked files.
 A `✗ build` means the tree changed after the copy: start a new run.
 

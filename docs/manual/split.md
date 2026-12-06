@@ -20,8 +20,8 @@ Preconditions: open a Pi pane beside `P1`; it starts with no conversation.
   A picker opens: `Split from…  The split gets everything up to and including the selected entry. Enter: split here · Esc: cancel`, above a `Session Tree` with `› • assistant: ready` selected.
 - **Split.** Press `enter`.
   A new pane opens to the right, under a terminal address such as `t3`, running Pi.
-  It shows the conversation up to `ready`, then a card `⑂ Split conversation` with `from session …` beside it, and `The original conversation keeps running in another pane.`
-  The first pane prints `Split opened beside this pane (session …).`
+  It shows the conversation up to `ready`, then a card `⑂ Split conversation` with `from session …` beside it (or on the next line in a narrow pane), and `The original conversation keeps running in another pane.`
+  The first pane prints `Split opened beside this pane (session …).`, naming the new split's session.
 - **The split answers on its own.** In the new pane, send `Reply with the single word split.`
   The new pane answers `split`, and the first pane's conversation still ends at `Split opened beside this pane`.
 - **Split below, with a title and a first message.** In the first Pi pane, run `/split down "Docs" Reply with the single word docs.`, then press `enter` in the picker.
@@ -34,3 +34,4 @@ Preconditions: open a Pi pane beside `P1`; it starts with no conversation.
 - Text a pane printed before a split narrowed it stays cut off at the old width; what it prints after wraps.
   Read cut-off lines from the screenshot or from text printed after the split.
 - A card's title and its details are two spaces apart, as in `⑂ Split conversation  from session …`.
+- Pi shows one notice at a time: `Split … opened …` is replaced by the next notice, such as the one a second split prints.

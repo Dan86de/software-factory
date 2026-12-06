@@ -20,7 +20,7 @@ Preconditions: open a Pi pane beside `P1`; it starts with no conversation.
   The guide starts with `/lab - check something in a private Herdr lab, keep the evidence, clean up`, then `Usage`, `Arguments`, `What happens` and `Examples`.
   No `Lab lab-… is open` line appears: nothing was started.
 - **Stop with no lab of its own.** Run `/lab stop`.
-  It leaves a lab that another process runs alone, so it names the run's own lab: `lab-<id> belongs to another running process (pid <n>); left alone.`
+  It leaves every lab that another process runs alone, so it names at least the run's own lab: `lab-<id> belongs to another running process (pid <n>); left alone.`
   With no lab open anywhere it prints `No lab is open.` instead.
 - **Check something.** Run `/lab run ls in P1 and check README.md is listed`.
   First `Lab lab-<id> is open (Herdr Lab). The lab agent is checking: run ls in P1 and check README.md is listed`, and a footer line `Lab lab-<id>: …` that follows what the lab agent does.
@@ -30,10 +30,10 @@ Preconditions: open a Pi pane beside `P1`; it starts with no conversation.
 
 The check leaves its evidence in the project and nothing running.
 In a shell pane, `head -3 .scratch/verify/*/evidence.md` prints `# Verify run <run>` and `- Verdict: **Done**` for the run the card named.
-`bin/factory-lab list` lists only the run's own lab, not the one `/lab` opened.
+`bin/factory-lab list` no longer lists the lab `/lab` opened (the `lab-<id>` its first line named).
 
 ## Gotchas
 
 - `/lab` opens a second Herdr Lab window inside a verify run, and its lab agent costs tokens: allow up to five minutes.
-- `/lab stop` and `factory-lab doctor` see the run's own lab: that is the lab doing the checking, not a leftover.
+- Labs are listed for the whole computer: `/lab stop` and `factory-lab list` see the run's own lab, the one doing the checking, and any other run going on at the same time.
 - The card is cut to the pane's width, so the evidence path wraps over several lines.
