@@ -130,12 +130,33 @@ export function failure(result: ExecResult): string {
 	return typeof message === "string" ? message : result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
 }
 
+/** `terminal`'s entry in a `herdr-app ls` listing, when it has a pane: its `pane` and the `sub_agents` under it. */
+export function listedTerminal(listing: any, terminal: string): { pane: string; sub_agents: string[] } | undefined {
+	for (const space of listing?.spaces ?? []) {
+		for (const tab of space?.tabs ?? []) {
+			for (const t of tab?.terminals ?? []) {
+				if (t?.terminal === terminal && typeof t.pane === "string") {
+					return { pane: t.pane, sub_agents: Array.isArray(t.sub_agents) ? t.sub_agents : [] };
+				}
+			}
+		}
+	}
+	return undefined;
+}
+
+/** The pane that shows `terminal`, so a split lands next to it, not next to the focused pane. */
+export const findAppPane = (listing: any, terminal: string): string | undefined => listedTerminal(listing, terminal)?.pane;
+
+/** `program` started through `env` with `env`'s variables added; the program itself when there are none. */
+export function withEnv(program: string[], env: Record<string, string> = {}): string[] {
+	const pairs = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+	return pairs.length ? ["/usr/bin/env", ...pairs, ...program] : program;
+}
+
 /**
  * An argv that starts `program` in `cwd` with `env` added, for `pane.split`, which has no folder
  * argument. The folder and the variables go in as arguments to a tiny shell, never as shell source.
  */
 export function inFolder(cwd: string, program: string[], env: Record<string, string> = {}): string[] {
-	const pairs = Object.entries(env).map(([key, value]) => `${key}=${value}`);
-	const start = pairs.length ? ["/usr/bin/env", ...pairs] : [];
-	return ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "herdr", cwd, ...start, ...program];
+	return ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "herdr", cwd, ...withEnv(program, env)];
 }

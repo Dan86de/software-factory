@@ -1,0 +1,48 @@
+/**
+ * The launcher's pure part: an agent definition and a task in, the `pi` command that runs it out.
+ *
+ * The agent is an interactive Pi on the definition's model, thinking level and tools, with its job
+ * appended to its system prompt and the task as Pi's positional message, so a task that starts
+ * with `/skill:<name>` expands the skill. The report marker tells this package's extension, loaded
+ * in the agent's Pi, that it was started as an agent.
+ *
+ * Plain Node: no Pi imports.
+ */
+import type { AgentDefinition } from "./agents.ts";
+
+/** Set to the agent's name in every Pi the launcher starts: it marks the Pis that are agents, the only ones to get `agent_report`. */
+export const REPORT_ENV = "FACTORY_AGENT";
+
+/** The tool an agent leaves its report with. */
+export const REPORT_TOOL = "agent_report";
+
+/** The line the launcher adds to every job, so the agent knows how its work gets back to Main. */
+export const REPORT_LINE = `When you are done, or stuck and need the person, call ${REPORT_TOOL} once with state "done" or "stuck" and a short text saying what you found or what you need; that is how your work reaches the Pi that started you.`;
+
+export interface Launch {
+	/** The program and its arguments, the current Pi's full path first. */
+	argv: string[];
+	/** Variables the agent's Pi needs on top of what its terminal has. */
+	env: Record<string, string>;
+}
+
+/** The job as the agent's Pi gets it: the file's body, then the report line. */
+export function agentJob(agent: AgentDefinition): string {
+	return `${agent.job}\n\n${REPORT_LINE}`;
+}
+
+/**
+ * The command that starts `agent` on `task`.
+ * `pi` is the program this Pi runs (`currentPiCommand()`), `env` what it passes on (`piEnv()`).
+ */
+export function launchCommand(agent: AgentDefinition, task: string | undefined, pi: string[], env: Record<string, string>): Launch {
+	const argv = [...pi, "--name", agent.name];
+	if (agent.model) argv.push("--model", agent.model);
+	if (agent.thinking) argv.push("--thinking", agent.thinking);
+	// An allowlist turns off every tool it does not name, extension tools too: keep the report tool.
+	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, REPORT_TOOL])].join(","));
+	argv.push("--append-system-prompt", agentJob(agent));
+	const message = task?.trim();
+	if (message) argv.push("--", message);
+	return { argv, env: { ...env, [REPORT_ENV]: agent.name } };
+}

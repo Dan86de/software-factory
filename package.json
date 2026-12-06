@@ -11,7 +11,7 @@
     "node": ">=22.19"
   },
   "pi": {
-    "extensions": ["./extensions/lab/index.ts", "./extensions/split/index.ts"],
+    "extensions": ["./extensions/agent/index.ts", "./extensions/lab/index.ts", "./extensions/split/index.ts"],
     "changelogPath": ""
   },
   "scripts": {
