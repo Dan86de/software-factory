@@ -84,6 +84,40 @@ export function parseAgentFile(text: string, source: string): AgentDefinition {
 	return { name, description, model, thinking: thinking as ThinkingLevel | undefined, tools, job, source };
 }
 
+/** The tools a one-off agent gets: Pi's tools that read the project and change nothing. */
+export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
+
+/** What `/agent --work` adds to an agent's tools. */
+export const WORK_TOOLS = ["write", "edit", "bash"];
+
+/** Whether `typed`, the first word after `/agent`, names a one-off agent rather than an agent file: a capital letter first, which no agent file's name has. */
+export const isOneOffName = (typed: string) => /^[A-Z]/.test(typed);
+
+/** The agent's name, as its hc terminal and `/agent stop` know it, for what was typed after `/agent`: a one-off's in lower case. */
+export const agentName = (typed: string) => (isOneOffName(typed) ? typed.toLowerCase() : typed);
+
+/**
+ * The agent `/agent <Name> <job>` starts with no agent file: called `agentName(typed)`, on `model`
+ * (Main's), with read-only tools. Its job only says what it is: the typed job is its first task,
+ * so a job that starts with `/skill:<name>` runs that skill.
+ * Throws with the reason when `typed` cannot be an agent's name, or is the name of an agent file in `dirs`.
+ */
+export function oneOffAgent(typed: string, model: string | undefined, dirs: string[]): AgentDefinition {
+	const name = agentName(typed);
+	if (!isOneOffName(typed) || !NAME.test(name)) throw new Error(`a one-off agent's name, "${typed}", must be a capital letter, then up to 31 of a-z A-Z 0-9 - _`);
+	if (name === STOP) throw new Error(`"${typed}" is taken by /agent ${STOP}`);
+	const file = dirs.map((dir) => join(dir, name, "agent.md")).find((path) => existsSync(path));
+	if (file) throw new Error(`"${typed}" would take the name of the agent file ${file}: start that agent with /agent ${name}, or give the one-off another name`);
+	return {
+		name,
+		description: `One-off agent ${typed}`,
+		model,
+		tools: READ_ONLY_TOOLS,
+		job: `You are ${name}, an agent the person started from their own Pi with a one-off job: your first message is that job. You work in the same project as that Pi.`,
+		source: "/agent",
+	};
+}
+
 /** The agent called `name` in the first of `dirs` that has it, or undefined. Throws on a broken file. */
 export function findAgent(name: string, dirs: string[]): AgentDefinition | undefined {
 	if (!NAME.test(name)) return undefined;

@@ -8,7 +8,7 @@
  *
  * Plain Node: no Pi imports.
  */
-import type { AgentDefinition } from "./agents.ts";
+import { type AgentDefinition, WORK_TOOLS } from "./agents.ts";
 
 /** Set to the agent's name in every Pi the launcher starts: it marks the Pis that are agents, the only ones to get `agent_report`. */
 export const REPORT_ENV = "FACTORY_AGENT";
@@ -40,13 +40,20 @@ export function agentJob(agent: AgentDefinition): string {
 /**
  * The command that starts `agent` on `task`.
  * `pi` is the program this Pi runs (`currentPiCommand()`), `env` what it passes on (`piEnv()`).
+ * `work` adds write, edit and bash to the agent's tools; an agent with Pi's default tools has them already.
  */
-export function launchCommand(agent: AgentDefinition, task: string | undefined, pi: string[], env: Record<string, string>): Launch {
+export function launchCommand(
+	agent: AgentDefinition,
+	task: string | undefined,
+	pi: string[],
+	env: Record<string, string>,
+	{ work = false }: { work?: boolean } = {},
+): Launch {
 	const argv = [...pi, "--name", agent.name];
 	if (agent.model) argv.push("--model", agent.model);
 	if (agent.thinking) argv.push("--thinking", agent.thinking);
 	// An allowlist turns off every tool it does not name, extension tools too: keep the report tool.
-	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, REPORT_TOOL])].join(","));
+	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, ...(work ? WORK_TOOLS : []), REPORT_TOOL])].join(","));
 	argv.push("--append-system-prompt", agentJob(agent));
 	const message = task?.trim();
 	if (message) argv.push("--", message);
