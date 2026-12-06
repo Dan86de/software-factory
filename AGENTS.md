@@ -9,7 +9,8 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 - `bin/`: commands for shells and agents; Pi puts this folder on the PATH of the shells it starts.
   A command's code lives beside its extension and imports nothing from Pi, so plain Node runs it.
 - `agents/`: built-in agent definitions (planned).
-- `docs/`: architecture and decisions.
+- `docs/`: architecture and decisions; `docs/manual/` is the feature map the verify skill checks.
+- `.agents/skills/verify/`: how to prove a change in the running product.
 - `test/`: `node --test` files.
 
 ## Rules
@@ -27,7 +28,10 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 
 `pnpm check` runs the typecheck and the tests, and both must pass before a commit.
 The tests start the real `pi`, so they need it on `PATH`.
-A change to the lab is proven by a real run too: `factory-lab verify` on a small project, then read its `evidence.md` and screenshots.
+
+A change that [docs/manual/](docs/manual/README.md) describes is done only when a verify run's `evidence.md` has no failed check.
+The verify skill, `.agents/skills/verify/`, says how to run one.
+The manual changes in the same PR as the behaviour it describes.
 
 ## Reference sources
 

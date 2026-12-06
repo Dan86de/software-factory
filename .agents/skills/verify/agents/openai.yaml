@@ -1,0 +1,6 @@
+interface:
+  display_name: "Verify"
+  short_description: "Drive software-factory in a lab and record each check"
+
+policy:
+  allow_implicit_invocation: true
