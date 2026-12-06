@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type AgentDefinition, BUILT_IN_AGENTS, findAgent, parseAgentFile } from "../extensions/agent/agents.ts";
+import { type AgentDefinition, agentName, BUILT_IN_AGENTS, findAgent, isOneOffName, oneOffAgent, parseAgentFile } from "../extensions/agent/agents.ts";
+import { parseArgs } from "../extensions/agent/args.ts";
 import { launchCommand, REPORT_ENV, REPORT_LINE } from "../extensions/agent/launch.ts";
 
 const REVIEWER = `---
@@ -110,4 +111,61 @@ test("without a task, a model, thinking or tools, the launcher leaves Pi's own c
 test("a task that looks like an option still reaches Pi as its message", () => {
 	const agent: AgentDefinition = { name: "notes", description: "d", job: "j", source: "f" };
 	assert.deepEqual(launchCommand(agent, "--help me", PI, {}).argv.slice(-2), ["--", "--help me"]);
+});
+
+test("a task that starts with /skill: reaches Pi unwrapped as its message, so the skill expands", () => {
+	const agent = parseAgentFile(REVIEWER, "reviewer/agent.md");
+	assert.deepEqual(launchCommand(agent, "/skill:review-change HEAD", PI, {}).argv.slice(-2), ["--", "/skill:review-change HEAD"]);
+	const notes = oneOffAgent("Notes", undefined, []);
+	assert.deepEqual(launchCommand(notes, "/skill:explore agents", PI, {}).argv.slice(-2), ["--", "/skill:explore agents"]);
+});
+
+test("a one-off agent runs on Main's model with read-only tools, its job as its first message", () => {
+	const agent = oneOffAgent("Notes", "claude-bridge/claude-sonnet-5-5", [BUILT_IN_AGENTS]);
+	const argv = launchCommand(agent, "List the TODOs in src.", PI, {}).argv;
+	assert.deepEqual(argv.slice(0, 8), [...PI, "--name", "notes", "--model", "claude-bridge/claude-sonnet-5-5", "--tools", "read,grep,find,ls,agent_report"]);
+	assert.equal(argv[8], "--append-system-prompt");
+	assert.match(argv[9], /^You are notes, an agent the person started from their own Pi with a one-off job/);
+	assert.ok(argv[9].endsWith(REPORT_LINE));
+	assert.deepEqual(argv.slice(10), ["--", "List the TODOs in src."]);
+	assert.equal(argv.includes("--thinking"), false);
+	assert.equal(oneOffAgent("Notes", undefined, []).model, undefined, "no model in Main leaves Pi's default");
+});
+
+test("a one-off agent's name starts with a capital letter and becomes its hc name in lower case", () => {
+	assert.equal(isOneOffName("Notes"), true);
+	assert.equal(isOneOffName("notes"), false);
+	assert.equal(agentName("Notes"), "notes");
+	assert.equal(agentName("reviewer"), "reviewer");
+	assert.equal(oneOffAgent("Dep_Check-2", undefined, []).name, "dep_check-2");
+	assert.throws(() => oneOffAgent("Notes!", undefined, []), /"Notes!", must be a capital letter, then up to 31 of a-z A-Z 0-9 - _/);
+	assert.throws(() => oneOffAgent(`N${"a".repeat(32)}`, undefined, []), /must be a capital letter/);
+	assert.throws(() => oneOffAgent("Stop", undefined, []), /"Stop" is taken by \/agent stop/);
+	assert.throws(() => oneOffAgent("notes", undefined, []), /must be a capital letter/);
+	assert.throws(() => oneOffAgent("Reviewer", undefined, [BUILT_IN_AGENTS]), /"Reviewer" would take the name of the agent file .*reviewer\/agent\.md/);
+});
+
+test("--work adds write, edit and bash to the agent's tools", () => {
+	const reviewer = parseAgentFile(REVIEWER, "reviewer/agent.md");
+	const tools = (agent: AgentDefinition, work: boolean) => {
+		const argv = launchCommand(agent, "t", PI, {}, { work }).argv;
+		return argv.includes("--tools") ? argv[argv.indexOf("--tools") + 1] : undefined;
+	};
+	assert.equal(tools(reviewer, true), "read,grep,find,ls,bash,write,edit,agent_report");
+	assert.equal(tools(oneOffAgent("Notes", undefined, []), false), "read,grep,find,ls,agent_report");
+	assert.equal(tools(oneOffAgent("Notes", undefined, []), true), "read,grep,find,ls,write,edit,bash,agent_report");
+	const defaults: AgentDefinition = { name: "notes", description: "d", job: "j", source: "f" };
+	assert.equal(tools(defaults, true), undefined, "Pi's default tools already have them");
+});
+
+test("/agent's arguments: --work first, then the agent, then its task", () => {
+	assert.deepEqual(parseArgs("reviewer  review it\nnow "), { stop: false, name: "reviewer", task: "review it\nnow", work: false });
+	assert.deepEqual(parseArgs("--work Notes fix the typo"), { stop: false, name: "Notes", task: "fix the typo", work: true });
+	assert.deepEqual(parseArgs("--work reviewer"), { stop: false, name: "reviewer", task: undefined, work: true });
+	assert.deepEqual(parseArgs("reviewer --work fix it"), { stop: false, name: "reviewer", task: "--work fix it", work: false });
+	assert.deepEqual(parseArgs("--workers do it"), { stop: false, name: "--workers", task: "do it", work: false });
+	assert.deepEqual(parseArgs("stop reviewer"), { stop: true, name: "reviewer", work: false });
+	assert.deepEqual(parseArgs("--work stop reviewer"), { stop: true, name: "reviewer", work: true });
+	assert.equal(parseArgs("  "), undefined);
+	assert.equal(parseArgs("--work"), undefined);
 });

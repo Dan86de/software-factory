@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { BUILT_IN_AGENTS } from "../extensions/agent/agents.ts";
 import { agentLabels } from "../extensions/agent/launch.ts";
 import { childRunArgs } from "../extensions/herdr/child.ts";
 import { type HcCore, startCore } from "./hc-core.ts";
@@ -109,4 +110,30 @@ test("/agent <name> <task> while that agent runs types the task into it instead 
 	await until(() => /Now check the tests too\./.test(core.hc(["read", reviewer.address]).text), "the task never showed in the reviewer's terminal");
 	assert.equal(await agent("reviewer"), `reviewer is already running beside this pane as ${reviewer.address}; give it a task with /agent reviewer <task>.`);
 	assert.equal(await agent("stop reviewer"), "reviewer stopped.");
+});
+
+test("a one-off agent is reached by the name typed to start it or in lower case, and stopped by either", async () => {
+	const notes = startAgent("notes", ["cat"]);
+
+	assert.equal(await agent("Notes And the TODOs."), `notes is already running beside this pane as ${notes.address}; it got your task.`);
+	await until(() => /And the TODOs\./.test(core.hc(["read", notes.address]).text), "the task never showed in the one-off agent's terminal");
+	assert.equal(await agent("notes And the FIXMEs."), `notes is already running beside this pane as ${notes.address}; it got your task.`);
+	await until(() => /And the FIXMEs\./.test(core.hc(["read", notes.address]).text), "the lower-case task never showed in the one-off agent's terminal");
+	assert.equal(await agent("stop Notes"), "notes stopped.");
+	assert.equal(alive(notes.pid), false, "the one-off agent's program still runs");
+});
+
+test("--work is refused for a running agent and for /agent stop, and a one-off needs a job", async () => {
+	const reviewer = startAgent("reviewer", ["cat"]);
+
+	assert.equal(
+		await agent("--work reviewer Fix it."),
+		`reviewer is already running beside this pane as ${reviewer.address}, and its tools are set when it starts: /agent stop reviewer first, then /agent --work reviewer <task>.`,
+	);
+	assert.doesNotMatch(core.hc(["read", reviewer.address]).text, /Fix it\./);
+	assert.equal(await agent("--work stop reviewer"), "--work is for starting an agent: /agent stop <name> takes only the name.");
+	assert.equal(await agent("stop reviewer"), "reviewer stopped.");
+	assert.equal(await agent("Notes"), "A one-off agent needs a job, e.g. /agent Notes summarise the open TODOs.");
+	assert.equal(await agent("Reviewer Look around."), `No one-off agent started: "Reviewer" would take the name of the agent file ${BUILT_IN_AGENTS}/reviewer/agent.md: start that agent with /agent reviewer, or give the one-off another name.`);
+	assert.match(await agent("notes Look around."), /^There is no agent called notes; a one-off agent's name starts with a capital letter\./);
 });

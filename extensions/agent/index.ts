@@ -11,6 +11,11 @@
  * if typed in its pane, and it keeps what it already knows. A fresh one is `/agent stop <name>`
  * first.
  *
+ * `/agent <Name> <job>`, a name with a capital letter first, starts a one-off agent with no agent
+ * file: on this Pi's model, with read-only tools, the job its first message. `/agent --work …`
+ * gives the agent write, edit and bash on top of its tools. A task or job that starts with
+ * `/skill:<name>` runs that skill in the agent.
+ *
  * `/agent stop <name>` ends that agent and removes it from Herdr, which closes its pane. Closing
  * the pane ends the agent too, and agents end with this Pi: hc ends a child with its parent.
  *
@@ -20,7 +25,7 @@
  * starts nothing. An agent that goes blocked, errors or exits without reporting makes a note such
  * as `reviewer stopped without a report: blocked` the same way, and its screen reaches the model.
  *
- * Usage: /agent <name> [task] | /agent stop <name>
+ * Usage: /agent [--work] <name> [task] | /agent [--work] <Name> <job> | /agent stop <name>
  */
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -28,25 +33,15 @@ import { Type } from "typebox";
 import { type Following, writeDoc } from "../herdr/api.ts";
 import { endChild, openChild, runningChild, sendToChild } from "../herdr/child.ts";
 import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
-import { BUILT_IN_AGENTS, findAgent, STOP } from "./agents.ts";
+import { type AgentDefinition, agentName, BUILT_IN_AGENTS, findAgent, isOneOffName, oneOffAgent, STOP } from "./agents.ts";
+import { parseArgs, WORK } from "./args.ts";
 import { followReports } from "./follow.ts";
 import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
 import { type Note, noteParts, type Report, REPORT_STATES, reportDoc, reportMessage } from "./reports.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
-const USAGE = `Usage: /agent <name> [task], ${EXAMPLE}; /agent stop <name> ends it`;
+const USAGE = `Usage: /agent [--work] <name> [task], ${EXAMPLE}; /agent [--work] <Name> <job> starts a one-off agent; /agent stop <name> ends it`;
 const NOT_IN_HERDR = "/agent runs in a pane of the Herdr app: this Pi is not in one.";
-
-type Args = { stop: false; name: string; task?: string } | { stop: true; name?: string };
-
-/** `stop [name]`, or `<name> [task]`: the first word is the agent, the rest its task, kept verbatim. */
-function parseArgs(raw: string): Args | undefined {
-	const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(raw.trim());
-	if (!match) return undefined;
-	const rest = match[2]?.trim() || undefined;
-	if (match[1] === STOP) return { stop: true, name: rest };
-	return { stop: false, name: match[1], task: rest };
-}
 
 /** The custom entry a report note is: in the conversation, never in the model's context. */
 const NOTE_ENTRY = "agent-report";
@@ -66,6 +61,14 @@ function noteView(note: Note, expanded: boolean, theme: Theme): Component {
 export default function (pi: ExtensionAPI) {
 	/** What /agent is doing, such as `starting reviewer`: one at a time, so a second /agent meanwhile is refused. */
 	let busy: string | undefined;
+	/** Notes that arrive while /agent starts an agent, held so they show after the line saying it opened. */
+	let held: Note[] | undefined;
+
+	const showNote = (note: Note) => {
+		pi.appendEntry<Note>(NOTE_ENTRY, note);
+		// Queued for the person's next prompt, after any earlier report: it starts nothing.
+		pi.sendMessage(reportMessage(note), { deliverAs: "nextTurn" });
+	};
 
 	pi.registerEntryRenderer<Note>(NOTE_ENTRY, (entry, { expanded }, theme) => (entry.data ? noteView(entry.data, expanded, theme) : undefined));
 
@@ -78,11 +81,7 @@ export default function (pi: ExtensionAPI) {
 		let lastTrouble = "";
 		following = followReports(
 			parent,
-			(note) => {
-				pi.appendEntry<Note>(NOTE_ENTRY, note);
-				// Queued for the person's next prompt, after any earlier report: it starts nothing.
-				pi.sendMessage(reportMessage(note), { deliverAs: "nextTurn" });
-			},
+			(note) => (held ? held.push(note) : showNote(note)),
 			{
 				onTrouble: (why) => {
 					if (why !== lastTrouble) ctx.ui.notify(`Agent reports: ${why}`, "warning");
@@ -127,6 +126,10 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (args.stop) {
+				if (args.work) {
+					ctx.ui.notify(`${WORK} is for starting an agent: /agent ${STOP} <name> takes only the name.`, "warning");
+					return;
+				}
 				if (!args.name || /\s/.test(args.name)) {
 					ctx.ui.notify("Usage: /agent stop <name>, e.g. /agent stop reviewer", "warning");
 					return;
@@ -135,23 +138,24 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify(NOT_IN_HERDR, "error");
 					return;
 				}
-				const ended = await endChild(pi.exec.bind(pi), args.name, agentLabels(args.name));
-				if (!ended.ok) ctx.ui.notify(`${args.name} did not stop: ${ended.error}`, "error");
-				else if (!ended.ended.length) ctx.ui.notify(`There is no agent called ${args.name} beside this pane.`, "warning");
-				else ctx.ui.notify(`${args.name} stopped.`, "info");
+				const name = agentName(args.name);
+				const ended = await endChild(pi.exec.bind(pi), name, agentLabels(name));
+				if (!ended.ok) ctx.ui.notify(`${name} did not stop: ${ended.error}`, "error");
+				else if (!ended.ended.length) ctx.ui.notify(`There is no agent called ${name} beside this pane.`, "warning");
+				else ctx.ui.notify(`${name} stopped.`, "info");
 				return;
 			}
-			let agent;
+			const oneOff = isOneOffName(args.name);
+			let agent: AgentDefinition | undefined;
 			try {
-				agent = findAgent(args.name, [BUILT_IN_AGENTS]);
+				agent = oneOff ? oneOffAgent(args.name, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, [BUILT_IN_AGENTS]) : findAgent(args.name, [BUILT_IN_AGENTS]);
 			} catch (error) {
-				ctx.ui.notify(`The agent file is broken: ${error instanceof Error ? error.message : String(error)}`, "error");
+				const why = error instanceof Error ? error.message : String(error);
+				ctx.ui.notify(oneOff ? `No one-off agent started: ${why}.` : `The agent file is broken: ${why}`, oneOff ? "warning" : "error");
 				return;
 			}
-			if (!agent) {
-				ctx.ui.notify(`There is no agent called ${args.name}. ${USAGE}`, "warning");
-				return;
-			}
+			// A running agent gets more work by its name even when no file has it: a one-off is `notes` once it runs.
+			const name = agent?.name ?? agentName(args.name);
 			if (detectHerdr() !== "app") {
 				ctx.ui.notify(NOT_IN_HERDR, "error");
 				return;
@@ -165,27 +169,40 @@ export default function (pi: ExtensionAPI) {
 				busy = what;
 				ctx.ui.setStatus("agent", `Agent: ${what}…`);
 			};
-			doing(`starting ${agent.name}`);
+			doing(`starting ${name}`);
 			try {
 				const exec = pi.exec.bind(pi);
-				const running = await runningChild(exec, agent.name, agentLabels(agent.name));
+				const running = await runningChild(exec, name, agentLabels(name));
 				if (!running.ok) {
-					ctx.ui.notify(`${agent.name} did not start: ${running.error}`, "error");
+					ctx.ui.notify(`${name} did not start: ${running.error}`, "error");
 					return;
 				}
 				if (running.terminal) {
-					const beside = `${agent.name} is already running beside this pane as ${running.terminal}`;
-					if (!args.task) {
-						ctx.ui.notify(`${beside}; give it a task with /agent ${agent.name} <task>.`, "info");
+					const beside = `${name} is already running beside this pane as ${running.terminal}`;
+					if (args.work) {
+						ctx.ui.notify(`${beside}, and its tools are set when it starts: /agent ${STOP} ${name} first, then /agent ${WORK} ${args.name} <task>.`, "warning");
 						return;
 					}
-					doing(`sending your task to ${agent.name}`);
+					if (!args.task) {
+						ctx.ui.notify(`${beside}; give it a task with /agent ${name} <task>.`, "info");
+						return;
+					}
+					doing(`sending your task to ${name}`);
 					const sent = await sendToChild(exec, running.terminal, args.task);
-					if (!sent.ok) ctx.ui.notify(`${agent.name} did not get your task: ${sent.error}`, "error");
+					if (!sent.ok) ctx.ui.notify(`${name} did not get your task: ${sent.error}`, "error");
 					else ctx.ui.notify(`${beside}; it got your task.`, "info");
 					return;
 				}
-				const launch = launchCommand(agent, args.task, currentPiCommand(), piEnv());
+				if (!agent) {
+					ctx.ui.notify(`There is no agent called ${args.name}; a one-off agent's name starts with a capital letter. ${USAGE}`, "warning");
+					return;
+				}
+				if (oneOff && !args.task) {
+					ctx.ui.notify(`A one-off agent needs a job, e.g. /agent ${args.name} summarise the open TODOs.`, "warning");
+					return;
+				}
+				held = [];
+				const launch = launchCommand(agent, args.task, currentPiCommand(), piEnv(), { work: args.work });
 				const opened = await openChild(exec, { name: agent.name, cwd: ctx.cwd, argv: launch.argv, env: launch.env, labels: agentLabels(agent.name) });
 				if (!opened.ok) {
 					ctx.ui.notify(`${agent.name} did not start: ${opened.error}`, "error");
@@ -196,6 +213,9 @@ export default function (pi: ExtensionAPI) {
 			} finally {
 				busy = undefined;
 				ctx.ui.setStatus("agent", undefined);
+				const notes = held ?? [];
+				held = undefined;
+				for (const note of notes) showNote(note);
 			}
 		},
 	});
