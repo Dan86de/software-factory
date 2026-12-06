@@ -17,13 +17,13 @@
  *
  * Usage: /lab [--behind] <what to try> | /lab stop | /lab --help
  */
-import { existsSync } from "node:fs";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
+import { currentPiCommand } from "../herdr/herdr.ts";
 import { type CheckVerdict, planFromTask, type RunVerdict } from "./checks.ts";
-import { findExecutable, isLabId, listLabs, projectOf, stopLab } from "./lab.ts";
+import { isLabId, listLabs, projectOf, stopLab } from "./lab.ts";
 import { startVerify, type VerifyHandle, type VerifyOutcome } from "./verify.ts";
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin");
@@ -140,19 +140,6 @@ function argumentCompletions(prefix: string) {
 		return [item("stop", "stop", "close labs this conversation started, and ones left behind")];
 	}
 	return null;
-}
-
-/**
- * The program this pi is running, so the lab runs the same version. Looking `pi` up on
- * PATH can find a different install (e.g. a global npm pi ahead of the managed one).
- */
-function currentPiCommand(): string[] {
-	const script = process.argv[1];
-	if (script && existsSync(script) && /^(node|nodejs|bun)(\.exe)?$/i.test(basename(process.execPath))) {
-		return [process.execPath, script];
-	}
-	if (/^pi(\.exe)?$/i.test(basename(process.execPath))) return [process.execPath];
-	return [findExecutable("pi") ?? "pi"];
 }
 
 /** factory-lab on the PATH of every shell Pi starts, so an agent runs it by name. */

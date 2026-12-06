@@ -7,7 +7,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { relative } from "node:path";
-import { coreUp, dailyAgentDir, findExecutable, gitState, hcPath, herdrApp, isLabId, listLabs, projectOf, readJson, readRun } from "./lab.ts";
+import { findExecutable, hcPath } from "../herdr/herdr.ts";
+import { coreUp, dailyAgentDir, gitState, herdrApp, isLabId, listLabs, projectOf, readJson, readRun } from "./lab.ts";
 
 export interface Finding {
 	name: string;
@@ -112,7 +113,8 @@ export function doctorRun(id: string): Doctor {
 	add("core", coreUp(id), coreUp(id) ? "the lab's core is up" : "the lab's core is not running");
 	add("window", alive(record.appPid), alive(record.appPid) ? `Herdr Lab ${record.app?.version ?? "?"}, pid ${record.appPid}` : "no Herdr Lab window");
 	const now = gitState(record.project);
-	const fresh = now.tree === record.git.tree;
+	// No tree means git could not read the project: that never counts as a match.
+	const fresh = Boolean(now.tree) && now.tree === record.git.tree;
 	add(
 		"build",
 		fresh,

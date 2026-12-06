@@ -6,6 +6,7 @@ Read [docs/architecture.md](docs/architecture.md) before changing how agents sta
 ## Layout
 
 - `extensions/<name>/index.ts`: one Pi extension per folder, listed in `package.json` under `pi.extensions`.
+- `extensions/herdr/`: the one module that runs `hc` and `herdr-app` and finds the Pi to start; not an extension, so it is not in `pi.extensions`.
 - `bin/`: commands for shells and agents; Pi puts this folder on the PATH of the shells it starts.
   A command's code lives beside its extension and imports nothing from Pi, so plain Node runs it.
 - `agents/`: built-in agent definitions (planned).
