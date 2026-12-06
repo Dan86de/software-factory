@@ -43,6 +43,8 @@ export interface AgentDefinition {
 
 /** An agent's name is also its hc terminal name, so it follows hc's rule for names. */
 const NAME = /^[a-z0-9_-]{1,32}$/;
+/** `/agent stop <name>` ends an agent, so no agent can be called `stop`. */
+export const STOP = "stop";
 const KEYS = new Set(["name", "description", "model", "thinking", "tools"]);
 
 /** Reads one agent file's text. Throws with the file and the reason when it is not an agent file. */
@@ -62,6 +64,7 @@ export function parseAgentFile(text: string, source: string): AgentDefinition {
 
 	const name = fields.name ?? "";
 	if (!NAME.test(name)) throw new Error(`${source}: name "${name}" must be 1-32 of a-z 0-9 - _`);
+	if (name === STOP) throw new Error(`${source}: name "${STOP}" is taken by /agent ${STOP}`);
 	const description = fields.description ?? "";
 	if (!description) throw new Error(`${source}: description is missing`);
 	const model = fields.model || undefined;

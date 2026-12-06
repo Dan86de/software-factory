@@ -36,6 +36,7 @@ Only user paths, commands, state and what proves it: no implementation details.
 ## Features
 
 - [The /agent command](./agent.md): putting an agent to work in a Herdr pane beside your Pi, from its agent file.
+- [Ending an agent](./agent-end.md): `/agent stop`, closing the agent's pane, and closing the Pi that started it.
 - [The /lab command](./lab.md): hints, the guide, stopping, and checking something in a private lab from Pi, with the evidence it leaves.
 - [The /split command](./split.md): branching a conversation into a new Pi in a new Herdr pane.
 - [factory-lab](./factory-lab.md): the lab from a shell or an agent: help, the doctor, refusing what is not a feature file, and a verify run with its evidence.

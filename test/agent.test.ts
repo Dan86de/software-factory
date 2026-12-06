@@ -46,6 +46,7 @@ test("a file that is not an agent file is refused with the file and the reason",
 	assert.throws(() => parseAgentFile("name: a\n", "f"), /f has no front matter/);
 	assert.throws(() => parseAgentFile(file("description: d"), "f"), /f: name "" must be/);
 	assert.throws(() => parseAgentFile(file("name: Reviewer\ndescription: d"), "f"), /name "Reviewer" must be 1-32 of a-z 0-9 - _/);
+	assert.throws(() => parseAgentFile(file("name: stop\ndescription: d"), "f"), /name "stop" is taken by \/agent stop/);
 	assert.throws(() => parseAgentFile(file("name: a"), "f"), /description is missing/);
 	assert.throws(() => parseAgentFile(file(`${base}\nmodle: x/y`), "f"), /unknown key "modle"/);
 	assert.throws(() => parseAgentFile(file(`${base}\nname: b`), "f"), /"name" is set twice/);

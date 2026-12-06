@@ -35,8 +35,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, relative } from "node:path";
-import { hcPath, herdrAppPath, hcSync, inFolder, parseJson, type RunOptions, runSync } from "../herdr/herdr.ts";
+import { basename, dirname, join, relative } from "node:path";
+import { hcPath, herdrAppPath, hcSync, inFolder, parseJson, type RunOptions, runSync, withoutHerdr } from "../herdr/herdr.ts";
 import type { DriverOutcome, Plan } from "./checks.ts";
 
 export const LAB_HOME = join(homedir(), ".lab");
@@ -171,19 +171,8 @@ export function wasCaptured(id: string, quote: string): boolean {
 
 /** The caller's environment without anything that names another Herdr core, window or Pi profile, plus the lab's own. */
 export function labEnv(id: string): Record<string, string> {
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (value === undefined || key === "TMUX") continue;
-		if (/^(HC_|HERDR_|XDG_(STATE|CONFIG|RUNTIME)_)/.test(key)) continue;
-		// Pi's session markers belong to this conversation; the managed-install root is not a profile.
-		if (key.startsWith("PI_") && key !== "PI_MANAGED_INSTALL_ROOT") continue;
-		env[key] = value;
-	}
-	const hc = hcPath();
-	const path = env.PATH ?? "";
-	if (hc && !path.split(delimiter).includes(dirname(hc))) env.PATH = [dirname(hc), path].filter(Boolean).join(delimiter);
 	return {
-		...env,
+		...withoutHerdr(),
 		HC_SESSION: id,
 		XDG_STATE_HOME: stateDir(id),
 		XDG_CONFIG_HOME: join(runDir(id), "config"),

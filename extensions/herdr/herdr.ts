@@ -13,7 +13,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 // ---------- finding programs ----------
 
@@ -69,6 +69,25 @@ export function piEnv(): Record<string, string> {
 		if (value) env[key] = value;
 	}
 	return env;
+}
+
+/**
+ * The base of a private core's environment: `env` without anything that names another Herdr core,
+ * window or Pi session, with hc's folder on PATH. A caller adds the variables that name its own core.
+ */
+export function withoutHerdr(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+	const kept: Record<string, string> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (value === undefined || key === "TMUX") continue;
+		if (/^(HC_|HERDR_|XDG_(STATE|CONFIG|RUNTIME)_)/.test(key)) continue;
+		// Pi's session markers belong to this conversation; the managed-install root is not a profile.
+		if (key.startsWith("PI_") && key !== "PI_MANAGED_INSTALL_ROOT") continue;
+		kept[key] = value;
+	}
+	const hc = hcPath();
+	const path = kept.PATH ?? "";
+	if (hc && !path.split(delimiter).includes(dirname(hc))) kept.PATH = [dirname(hc), path].filter(Boolean).join(delimiter);
+	return kept;
 }
 
 // ---------- running hc and herdr-app ----------
