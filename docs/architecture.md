@@ -1,0 +1,144 @@
+# Architecture
+
+The software factory takes a feature from a settled decision to a ready PR, with agents doing the work and a person watching and steering.
+It is built from three parts, and each owns one thing.
+
+| Part | Owns | Lives in |
+| --- | --- | --- |
+| **Herdr** | the workspace: where agents run, stay alive and are seen | Herdr.app, herdr-core (`hc`) |
+| **Pi** | the harness: one agent is one interactive Pi | `pi`, plus this package's extensions |
+| **Skills** | the method: what to do, step by step, in any harness | [`~/github/skills`](https://github.com/Dan86de/skills) |
+
+This repository is the Pi package that joins them.
+It holds agents, the places they run, and the code that sequences them.
+It never holds a procedure: procedures are skills.
+
+## Rules
+
+- A skill never starts another context, and an agent never holds a procedure.
+  Agents run skills; this package decides which agent runs which skill, where and when.
+- An agent is an interactive Pi in an `hc` terminal, never `pi -p`.
+  It stays watchable, steerable and available for another turn, and a person can take it over.
+- `/agent` never isolates, and `/lab` never runs for real.
+  An agent opened with `/agent` works on the real project; everything in a lab is thrown away.
+- The factory is installed once, globally.
+  A project holds only the files the skills' project file contract describes, never factory machinery.
+- Progress lives in git.
+  What Herdr shows (spaces, tabs, statuses, labels) is a view of the work, never its record.
+
+## What a project holds
+
+```
+<repo>/
+  AGENTS.md
+  spec/                       decisions, specs and slices (interview, write-spec, write-slices)
+  docs/manual/                the feature map
+  .agents/skills/verify/      how to drive this product like a user (make-verify)
+  .agents/agents/<name>/      optional: agents only this project has
+    agent.md                  frontmatter, then the job
+    expectations.md           what the lab holds the agent to
+```
+
+A project joins the factory by having a verify skill and a feature map.
+`.agents/agents/` is not in the skills' file contract yet: add it there before any agent reads it.
+
+## Herdr and Pi primitives
+
+Everything the factory does maps onto something Herdr or Pi already provides.
+Build on these before writing new machinery.
+
+| Need | Primitive |
+| --- | --- |
+| Start an agent | `hc run --bg --name <agent> --cwd <dir> pi --model <m> --thinking <t> --tools <list> --append-system-prompt <job.md> "<task>"` |
+| Who owns it | `hc` makes it a child of the terminal that started it (`$HC_TERMINAL_ID`); it ends with its parent unless `--outlive-parent` |
+| Show it beside Main | `herdr-app do terminal.keep --terminal <t> --place right`; without a pane it is listed under its parent |
+| Give a feature its own place | `herdr-app do space.new --name <slug> --folder <worktree> --focus false`, one tab per session, `tab.settle` when it is finished |
+| Know what it is doing | Pi reports its state to Herdr itself (OSC 7501): `working`, `blocked`, `done`, `error`, `idle` |
+| Wait for it | `hc wait <t>`, `hc wait --children all`, `hc events`; never sleep or poll |
+| Talk to it | `hc send <t> <text>`; an agent reports with `hc send <parent>`, which arrives tagged `<hc from="t7 name">` |
+| Read it | `hc read <t>` |
+| Stop it | `hc kill <t>`, then `hc rm <t>`; closing its pane ends it too |
+| Mark it | `hc label <t> k=v`; Herdr's own labels use the `herdr.` prefix, ours use `factory.` |
+| A board for a run | a Herdr mod shown with `tab.new --mod` |
+| Commands and tools inside Pi | `pi.registerCommand`, `pi.registerTool`, `pi.sendMessage`, `pi.appendEntry` |
+| Know a Pi turn is final | the `agent_settled` event |
+| A private copy of everything | the lab: its own core (`HC_SESSION`), app home (`HERDR_APP_HOME`) and Pi profile |
+
+## Agents
+
+An agent is a Markdown file: frontmatter for how Pi starts it, and a body that is its job.
+The format follows Pi's own subagent example, so a Pi user reads it without a guide.
+
+```markdown
+---
+name: reviewer
+description: Reviews a change against the repo's standards in a context that did not write it.
+model: anthropic/claude-opus-5-5
+thinking: high
+tools: read, grep, find, ls, bash
+---
+
+Run the review-change skill on the diff you are given.
+Report with hc send to the terminal that started you when you are done or stuck.
+```
+
+Agents come from three places, and a later one replaces an earlier one with the same name:
+
+1. built in, in this package's `agents/`
+2. the user's, in `~/.agents/agents/`
+3. the project's, in `.agents/agents/<name>/agent.md`, only when Pi trusts the project
+
+Planned built-ins, each running one skill:
+
+| Agent | Runs | Tools |
+| --- | --- | --- |
+| critic | watches Main during interview and write-spec | read-only |
+| implementer | implement-slice, in the feature's worktree | full |
+| reviewer | review-change | read-only, plus edits for safe fixes |
+| prover | prove-change, in its own worktree | full |
+| driver | the project's verify skill, through the lab | lab tools only |
+
+## Hosts
+
+The same agent runs in three places.
+
+| Host | Where | For |
+| --- | --- | --- |
+| `/agent` | a pane beside Main, in your Herdr | using an agent while you work |
+| `/lab` | a private Herdr Lab with a scratch copy of the project | testing an agent or the product from outside |
+| `/factory` | one Herdr space per feature, on its worktree | running a feature to a ready PR |
+
+`/factory` is code, not a model.
+It reads git trailers and `slices.json`, starts the next agent, waits for it, and owns every push and PR.
+These requirements carry over from the retired run-feature skill:
+
+- One worktree per feature on `slices/<slug>`; the main checkout is never touched.
+- Agents never push and never call `gh`; only `/factory` does, with a GitHub App token scoped to one repository.
+- Progress is read from git, never from what a session printed.
+- One fresh agent per slice; two failures in a row on one slice stop the feature.
+- An unattended agent settles a question with its own default instead of waiting.
+- Nothing unattended runs on the host without explicit consent.
+
+## Roadmap
+
+1. Done: this repository, with `/lab` and `/split` moved in unchanged.
+2. One Herdr module: `lab.ts` and `split/herdr.ts` each find and call `hc` and `herdr-app` their own way.
+3. Agent definitions and one launcher; the lab's driver becomes the built-in `driver` agent.
+4. `/agent` on that launcher.
+5. The lab as a verify driver: a headless entry point, `evidence.md` in `.scratch/verify/<run>/` with the verify verdicts, a doctor, and `lab test <agent>` against `expectations.md`.
+6. `/factory`.
+
+## Open decisions
+
+1. **How a report reaches Main.**
+   An `hc send` to Main arrives as input and starts a turn there.
+   herdr-pi-role instead keeps a note for Main's next prompt.
+   Pick one before `/agent`.
+2. **How a skill reaches another skill in Pi.**
+   The skills say "call the Skill tool"; Pi has no such tool and loads a skill by reading it, or with `/skill:name`.
+   Agents composing skills makes this rare, but the convention still needs a Pi answer.
+3. **A sandbox for unattended runs.**
+   Pi documents Docker, Docker Sandboxes, OpenShell and Gondolin.
+   The lab isolates Herdr and Pi but not the filesystem or credentials, so it is not a sandbox.
+4. **Where agents live in a project.**
+   `.agents/agents/<name>/` needs a row in the skills' file contract.
