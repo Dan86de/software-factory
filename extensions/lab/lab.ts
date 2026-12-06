@@ -369,6 +369,8 @@ export const readJson = (file: string): Record<string, any> => {
 export interface CarriedPackages {
 	/** Entries for the lab profile's settings.json "packages", as local paths. */
 	entries: unknown[];
+	/** Each entry's package name from its package.json, in the same order. */
+	names: (string | undefined)[];
 	/** pi-claude-bridge's extension file, when it is installed. */
 	bridge?: string;
 	/** Package sources the lab could not find installed. */
@@ -396,7 +398,7 @@ function installedPackage(daily: string, source: string): string | undefined {
  */
 export function carriedPackages(): CarriedPackages {
 	const daily = dailyAgentDir();
-	const carried: CarriedPackages = { entries: [], skipped: [] };
+	const carried: CarriedPackages = { entries: [], names: [], skipped: [] };
 	for (const entry of (readJson(join(daily, "settings.json")).packages ?? []) as unknown[]) {
 		// settings.json is a trust boundary: an entry is a source string or an object with one.
 		const source = typeof entry === "string" ? entry : (entry as { source?: unknown })?.source;
@@ -408,10 +410,26 @@ export function carriedPackages(): CarriedPackages {
 		}
 		carried.entries.push(typeof entry === "string" ? folder : { ...(entry as object), source: folder });
 		const manifest = readJson(join(folder, "package.json"));
+		carried.names.push(typeof manifest.name === "string" ? manifest.name : undefined);
 		const main = manifest.pi?.extensions?.[0];
 		if (manifest.name === "pi-claude-bridge" && typeof main === "string") carried.bridge = join(folder, main);
 	}
 	return carried;
+}
+
+/**
+ * When the project is itself a Pi package, the lab runs the copy: the code being checked, not
+ * the installed version, which may be another checkout. An installed package of the same name
+ * is left out, so its commands are not registered twice. Returns the package's name, if it is one.
+ */
+export function carryProject(carried: CarriedPackages, root: string, copy: string): string | undefined {
+	const manifest = readJson(join(root, "package.json"));
+	const isPackage = typeof manifest.pi === "object" || (Array.isArray(manifest.keywords) && manifest.keywords.includes("pi-package"));
+	if (!isPackage || typeof manifest.name !== "string") return undefined;
+	const keep = carried.names.map((name) => name !== manifest.name);
+	carried.entries = [...carried.entries.filter((_, i) => keep[i]), copy];
+	carried.names = [...carried.names.filter((_, i) => keep[i]), manifest.name];
+	return manifest.name;
 }
 
 /**
@@ -581,6 +599,8 @@ export async function startLab(options: StartOptions, progress: (step: string) =
 		progress("copying the project");
 		const copied = copyProject(root, copy);
 		log(id, { kind: "note", text: `copied ${copied} tracked files of ${root} to ${copy}` });
+		const own = carryProject(carried, root, copy);
+		if (own) log(id, { kind: "note", text: `this project is the Pi package ${own}: the lab's Pi loads the copy, not the installed version` });
 		writeProfile(join(dir, "pi"), model, options.thinking, carried);
 		if (model !== options.model) log(id, { kind: "note", text: `${options.model} runs as ${model}: Anthropic models go through pi-claude-bridge` });
 		if (carried.skipped.length) log(id, { kind: "note", text: `not carried (not installed where Pi keeps packages): ${carried.skipped.join(", ")}` });
