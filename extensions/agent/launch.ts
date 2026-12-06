@@ -47,15 +47,28 @@ export function launchCommand(
 	task: string | undefined,
 	pi: string[],
 	env: Record<string, string>,
-	{ work = false }: { work?: boolean } = {},
+	{ work = false, report = true, args = [] }: LaunchOptions = {},
 ): Launch {
 	const argv = [...pi, "--name", agent.name];
 	if (agent.model) argv.push("--model", agent.model);
 	if (agent.thinking) argv.push("--thinking", agent.thinking);
 	// An allowlist turns off every tool it does not name, extension tools too: keep the report tool.
-	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, ...(work ? WORK_TOOLS : []), REPORT_TOOL])].join(","));
-	argv.push("--append-system-prompt", agentJob(agent));
+	if (agent.tools) argv.push("--tools", [...new Set([...agent.tools, ...(work ? WORK_TOOLS : []), ...(report ? [REPORT_TOOL] : [])])].join(","));
+	argv.push("--append-system-prompt", report ? agentJob(agent) : agent.job, ...args);
 	const message = task?.trim();
 	if (message) argv.push("--", message);
-	return { argv, env: { ...env, [REPORT_ENV]: agent.name } };
+	return { argv, env: report ? { ...env, [REPORT_ENV]: agent.name } : { ...env } };
+}
+
+export interface LaunchOptions {
+	/** Add write, edit and bash to the agent's tools. */
+	work?: boolean;
+	/**
+	 * Whether the agent reports with `agent_report`, as every agent `/agent` starts does. Off for an
+	 * agent that reports through a tool of its own, such as the lab's driver with `lab_report`: it
+	 * gets no report marker, no report line in its job and no `agent_report` in its tools.
+	 */
+	report?: boolean;
+	/** More Pi options, such as the extensions to load, before the task. */
+	args?: string[];
 }

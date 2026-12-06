@@ -8,19 +8,31 @@
  * The run folder is <project>/.scratch/verify/<run>/:
  * - evidence.md   the verdict, one section per check, and every action with the screens after it
  * - shot-<n>.png  the screenshots the lab agent took
- * - transcript.log  the lab agent's own output, then the lab's log of every action
+ * - transcript.log  the lab agent's screen, then the lab's log of every action
+ *
+ * The lab agent is the package's built-in `driver` agent, started through the agent launcher as an
+ * interactive Pi in a terminal of the lab's own core, with no parent and no pane: it never reaches
+ * the person's Herdr, works from a shell outside Herdr, and the lab, which lists only terminals
+ * with a pane, never shows it to itself.
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILT_IN_AGENTS, findAgent, type ThinkingLevel } from "../agent/agents.ts";
+import { agentLabels, launchCommand } from "../agent/launch.ts";
+import { followEvents, type Following } from "../herdr/api.ts";
+import { detachedRunArgs } from "../herdr/child.ts";
+import { hcSync, parseJson } from "../herdr/herdr.ts";
 import { type DriverOutcome, type Plan, type RunVerdict, runVerdict } from "./checks.ts";
 import { renderEvidence, shotName, teardownSection } from "./evidence.ts";
-import { coreUp, labEnv, type LogEntry, readLog, readRun, type RunRecord, runDir, screens, startLab, stopLab } from "./lab.ts";
+import { coreUp, labEnv, type LogEntry, readLog, readRun, type RunRecord, runDir, screen, screens, startLab, stopLab } from "./lab.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-/** The lab agent's tools, all registered by driver.ts. */
-export const DRIVER_TOOLS = ["lab_open", "lab_type", "lab_keys", "lab_read", "lab_shot", "lab_close", "lab_check", "lab_report"];
+/** The built-in agent that drives a lab. Always the package's own: a lab run never depends on the person's agents. */
+export const DRIVER = "driver";
+/** Lines of the lab agent's history kept in the transcript. */
+const TRANSCRIPT_LINES = 20_000;
 /** A lab agent still going after this long is stopped, and the run reports what it saw so far. */
 export const DRIVER_LIMIT_MS = 20 * 60_000;
 
@@ -98,11 +110,78 @@ export function driverTask(plan: Plan, now: string): string {
 	].join("\n");
 }
 
-function tailOf(file: string, chars: number): string {
-	try {
-		return readFileSync(file, "utf8").trim().slice(-chars);
-	} catch {
-		return "";
+/**
+ * The `hc run` arguments that start the lab agent for `record` on `task` in the empty folder `cwd`:
+ * the built-in `driver` agent on the run's model and thinking level, with only the lab's tools and
+ * extensions (driver.ts, and the bridge when the model runs through it), and no skills, context
+ * files, MCP or saved session. It reports with `lab_report`, so it gets no `agent_report`.
+ */
+export function driverRunArgs(record: RunRecord, task: string, cwd: string): string[] {
+	const driver = findAgent(DRIVER, [BUILT_IN_AGENTS]);
+	if (!driver) throw new Error(`the package has no ${DRIVER} agent in ${BUILT_IN_AGENTS}`);
+	const launch = launchCommand({ ...driver, model: record.model, thinking: record.thinking as ThinkingLevel }, task, record.pi, {}, {
+		report: false,
+		args: [
+			"--no-extensions",
+			"-e", join(HERE, "driver.ts"),
+			...record.driverExtensions.flatMap((extension) => ["-e", extension]),
+			"--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--no-session",
+			"--lab-run", record.id,
+		],
+	});
+	return detachedRunArgs({ name: driver.name, cwd, argv: launch.argv, env: launch.env, labels: agentLabels(driver.name) });
+}
+
+/**
+ * The end of what the lab agent's Pi printed, from its screen as `hc read` gives it: above Pi's
+ * editor, between the last two rules, and the footer under it, without hc's own `[hc]` lines or blank lines.
+ */
+export function lastOutput(text: string, chars = 600): string {
+	const lines = text.split("\n").filter((line) => line.trim() && !line.startsWith("[hc]"));
+	const rules = lines.flatMap((line, i) => (/^\s*─/.test(line) ? [i] : []));
+	return lines
+		.slice(0, rules.length >= 2 ? rules.at(-2) : lines.length)
+		.join("\n")
+		.trim()
+		.slice(-chars);
+}
+
+/**
+ * Whether one line of `hc events --terminal <driver>` says the lab agent stopped: why, such as
+ * `it ended its turn`, or undefined while it works. A report ends its turn too; the caller tells
+ * the two apart by the outcome the run recorded.
+ */
+export function driverStop(line: any, terminal: string): string | undefined {
+	const status = (value: any) => {
+		if (value?.state !== "blocked") return undefined;
+		const message = typeof value.msg === "string" ? value.msg.trim() : "";
+		return `it is blocked${message ? ` (${message})` : ""}`;
+	};
+	const finished = (data: any) => {
+		if (data?.reason === "exited") return `it exited ${data.exit_code ?? ""}`.trimEnd();
+		return data?.signal ? `it was ended (${data.signal})` : `it was ended (${data?.reason ?? "unknown"})`;
+	};
+	// The snapshot `hc events` starts with: the agent may have stopped before it was followed.
+	if (Array.isArray(line?.terminals)) {
+		const now = line.terminals.find((t: any) => t?.address === terminal);
+		if (!now) return "it is gone from the lab's core";
+		if (now.state === "finished") return finished(now);
+		if (Number(now.turn) > 0 && now.status?.state !== "working") return "it ended its turn";
+		return status(now.status);
+	}
+	if (line?.method !== "event" || line.params?.terminal !== terminal) return undefined;
+	const { type, data } = line.params;
+	switch (type) {
+		case "turn":
+			return data?.state === "error" ? "its turn ended in an error" : "it ended its turn";
+		case "status":
+			return status(data?.status);
+		case "finished":
+			return finished(data);
+		case "removed":
+			return "it is gone from the lab's core";
+		default:
+			return undefined;
 	}
 }
 
@@ -113,60 +192,75 @@ function ignored(root: string, folder: string): boolean {
 
 export function startVerify(options: VerifyOptions, hooks: VerifyHooks = {}): VerifyHandle {
 	let stopping = false;
-	let child: ChildProcess | undefined;
+	/** Ends the lab agent's run early, once it has started: `stop()` calls it. */
+	let halt: (() => void) | undefined;
+	/** What the lab agent's terminal showed when it was ended, for the transcript. */
+	let driverScreen = "";
 	const limit = options.limitMs ?? DRIVER_LIMIT_MS;
 
-	/** Runs the lab agent and resolves with why it stopped, if it did not report. */
-	function drive(record: RunRecord): Promise<string | undefined> {
+	/**
+	 * Runs the lab agent until it reports, stops on its own, runs out of time or is stopped, then
+	 * keeps its screen and ends it. Resolves with why it stopped, if it did not report.
+	 */
+	async function drive(record: RunRecord): Promise<string | undefined> {
 		const id = record.id;
+		const env = labEnv(id);
+		// An empty folder: the lab agent knows nothing of the project but what the lab shows it.
 		const dir = join(runDir(id), "driver");
 		mkdirSync(dir, { recursive: true });
-		const logPath = join(runDir(id), "logs", "driver.log");
-		const out = openSync(logPath, "a");
-		child = spawn(
-			record.pi[0],
-			[
-				...record.pi.slice(1),
-				"-p",
-				"--no-extensions",
-				"-e", join(HERE, "driver.ts"),
-				...record.driverExtensions.flatMap((extension) => ["-e", extension]),
-				"--tools", DRIVER_TOOLS.join(","),
-				"--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--no-session",
-				"--model", record.model,
-				"--thinking", record.thinking,
-				"--append-system-prompt", join(HERE, "driver.md"),
-				"--lab-run", id,
-				driverTask(record.plan, screens(id)),
-			],
-			// An empty folder: the lab agent knows nothing of the project but what the lab shows it.
-			{ cwd: dir, env: labEnv(id), stdio: ["ignore", out, out] },
-		);
+		let terminal: string;
+		try {
+			terminal = parseJson(hcSync(driverRunArgs(record, driverTask(record.plan, screens(id)), dir), { env, timeout: 30_000 }))?.address;
+			if (typeof terminal !== "string") throw new Error("hc run printed no terminal");
+		} catch (error) {
+			return `the lab agent did not start: ${(error as Error).message}`;
+		}
+
 		let last = "";
-		const ticker = setInterval(() => {
-			const now = describe(readLog(id).at(-1));
-			if (now !== last) hooks.progress?.((last = now));
-		}, 1500);
-		return new Promise((resolve) => {
-			const timer = setTimeout(() => child?.kill("SIGTERM"), limit);
+		let ticker: NodeJS.Timeout | undefined;
+		let timer: NodeJS.Timeout | undefined;
+		let following: Following | undefined;
+		const why = await new Promise<string | undefined>((resolve) => {
 			let settled = false;
-			const finish = (problem: string | undefined) => {
+			/** `stopped`: why the agent stopped working, undefined when it reported or the lab ended it. */
+			const finish = (stopped: string | undefined) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
-				clearInterval(ticker);
-				closeSync(out);
-				resolve(problem);
+				resolve(stopped);
 			};
-			child!.on("error", (error) => finish(`the lab agent did not start: ${error.message}`));
-			child!.on("exit", (code, signal) => {
+			halt = () => finish("it was stopped");
+			if (stopping) halt();
+			timer = setTimeout(() => finish(`it ran past ${Math.round(limit / 60_000)} minutes`), limit);
+			ticker = setInterval(() => {
+				// Once lab_report is accepted the run is over, whatever the agent says after it.
 				if (readRun(id)?.outcome) return finish(undefined);
-				if (stopping) return finish("the lab agent was stopped before it reported");
-				const why = signal === "SIGTERM" ? `it ran past ${Math.round(limit / 60_000)} minutes` : signal ? `it was ended (${signal})` : `it exited ${code} without reporting`;
-				const last = tailOf(logPath, 600);
-				finish(`the lab agent did not finish: ${why}.${last ? ` Its last output: ${last}` : ""}`);
-			});
+				const now = describe(readLog(id).at(-1));
+				if (now !== last) hooks.progress?.((last = now));
+			}, 1500);
+			following = followEvents(
+				["--terminal", terminal],
+				(line) => {
+					const stopped = driverStop(line, terminal);
+					if (stopped) finish(stopped);
+				},
+				(ended) => finish(`the lab lost track of it (${ended})`),
+				env,
+			);
 		});
+		halt = undefined;
+		clearTimeout(timer);
+		clearInterval(ticker);
+		following?.stop();
+
+		// hc gives a working terminal's screen only, and an ended one's whole history: read it after the kill.
+		hcSync(["kill", terminal, "--json"], { env, check: false, timeout: 30_000 });
+		driverScreen = screen(id, terminal, TRANSCRIPT_LINES).trim();
+		hcSync(["rm", terminal, "--json"], { env, check: false, timeout: 15_000 });
+
+		if (readRun(id)?.outcome) return undefined;
+		if (stopping) return "the lab agent was stopped before it reported";
+		const tail = lastOutput(driverScreen);
+		return `the lab agent did not finish: ${why ?? "it stopped"}, with no report.${tail ? ` Its last output: ${tail}` : ""}`;
 	}
 
 	/** Everything the run leaves in the project, written while the lab's own files still exist. */
@@ -182,12 +276,11 @@ export function startVerify(options: VerifyOptions, hooks: VerifyHooks = {}): Ve
 		const log = readLog(id);
 		const evidence = join(now.folder, "evidence.md");
 		writeFileSync(evidence, renderEvidence({ record: now, log, outcome, verdict, problem, finished: new Date().toISOString() }));
-		const driverLog = tailOf(join(runDir(id), "logs", "driver.log"), 1 << 20);
 		writeFileSync(
 			join(now.folder, "transcript.log"),
 			[
-				"# The lab agent's output",
-				driverLog || "(none)",
+				"# The lab agent's screen, with its history",
+				driverScreen || "(none)",
 				"",
 				"# The lab's log: every action and the screens after it",
 				...log.map((entry) => JSON.stringify(entry)),
@@ -233,7 +326,7 @@ export function startVerify(options: VerifyOptions, hooks: VerifyHooks = {}): Ve
 	return {
 		stop() {
 			stopping = true;
-			child?.kill("SIGTERM");
+			halt?.();
 		},
 		done,
 	};
