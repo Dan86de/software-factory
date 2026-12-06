@@ -136,6 +136,7 @@ A verify run checks a product the way a user would, and keeps the evidence.
 
 Known gaps:
 
+- Labs are listed for the whole computer, so runs going on at the same time see each other in `factory-lab list`, `doctor` and `/lab stop`; each leaves the others alone.
 - The lab agent still runs as `pi -p`, out of sight.
   It becomes the built-in `driver` agent, an interactive Pi in an `hc` terminal, with the agent launcher.
 - Typing key by key (`enter: false`) can type letters, digits, space and unshifted symbols only: `hc keys` has no key for shifted symbols or non-ASCII characters.
@@ -145,7 +146,7 @@ Known gaps:
 
 1. Done: this repository, with `/lab` and `/split` moved in.
 2. Done: the lab as a verify driver.
-3. Run make-verify on this repository: a verify skill that drives through `factory-lab`, and `docs/manual/` for `/lab` and `/split`.
+3. Done: this repository's verify skill, `.agents/skills/verify/`, drives it through `factory-lab`, and `docs/manual/` maps `/lab`, `/split` and `factory-lab`.
 4. `/agent`, built through the skills pipeline: agent definitions, one launcher, and the lab's driver as the built-in `driver` agent.
    One Herdr module for `hc` and `herdr-app` comes with it, where both need it.
 5. `lab test <agent>` against `expectations.md`.
