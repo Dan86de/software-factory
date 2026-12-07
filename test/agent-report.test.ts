@@ -6,9 +6,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { followReports } from "../extensions/agent/follow.ts";
+import { followReports, waitForReport } from "../extensions/agent/follow.ts";
 import { BUILT_IN_AGENTS, findAgent } from "../extensions/agent/agents.ts";
-import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "../extensions/agent/launch.ts";
+import { agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL, RUN_TOOL, runLabels } from "../extensions/agent/launch.ts";
 import { type Note, reportDoc } from "../extensions/agent/reports.ts";
 import { readDoc, readScreen, writeDoc } from "../extensions/herdr/api.ts";
 import { childRunArgs } from "../extensions/herdr/child.ts";
@@ -31,6 +31,11 @@ after(() => core?.stop());
 /** A child of Main started as /agent starts one, running `sleep`, or `argv`, in place of Pi. */
 function startAgent(name: string, argv = ["sleep", "600"]): string {
 	return core.hc(childRunArgs({ name, cwd: "/", argv, env: {}, labels: agentLabels(name) }, main)).address;
+}
+
+/** A child of Main started as agent_run starts one, running `argv` in place of Pi. */
+function startRunAgent(name: string, argv = ["sleep", "600"]): string {
+	return core.hc(childRunArgs({ name, cwd: "/", argv, env: {}, labels: runLabels(name) }, main)).address;
 }
 
 /** A shell command that reports a program status as Pi does (OSC 7501), `message` base64 as Pi sends it. */
@@ -255,6 +260,75 @@ test("a report starts no turn, and the next prompt hands every report since the 
 	}
 });
 
+test("agent_run's wait gets its agent's report, also one written before it followed, and Main shows no note of it", async () => {
+	const notes: Note[] = [];
+	const following = followReports(main, (note) => notes.push(note), { env: core.env });
+	try {
+		const early = startRunAgent("early");
+		await writeDoc(reportDoc(early), { state: "done", text: "Written before the wait." }, core.env);
+		assert.deepEqual(await waitForReport(early, "early", { env: core.env }), { agent: "early", terminal: early, state: "done", text: "Written before the wait." });
+
+		const late = startRunAgent("late");
+		const waiting = waitForReport(late, "late", { env: core.env });
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		await writeDoc(reportDoc(late), { state: "stuck", text: "Which spec?" }, core.env);
+		assert.deepEqual(await waiting, { agent: "late", terminal: late, state: "stuck", text: "Which spec?" });
+
+		// Main hears a report of its own agent written after them: the ones before it made no note.
+		const own = startAgent("own");
+		await reportUntil(own, { state: "done", text: "mine" }, () => notes.find((note) => note.agent === "own"));
+		assert.deepEqual(
+			notes.map((note) => note.agent),
+			notes.map(() => "own"),
+		);
+		[early, late, own].forEach(endAgent);
+	} finally {
+		following.stop();
+	}
+});
+
+test("agent_run's wait ends with the screen when its agent ends its turn without a report, or is ended", async () => {
+	const quiet = startRunAgent("quiet", ["sh", "-c", `${programStatus("idle")}; sleep 0.5; ${programStatus("working")}; echo 'All looks fine.'; sleep 0.5; ${programStatus("done")}; sleep 600`]);
+	assert.deepEqual(await waitForReport(quiet, "quiet", { env: core.env }), {
+		agent: "quiet",
+		terminal: quiet,
+		state: "stopped",
+		text: "ended its turn without a report (done)",
+		screen: { text: "All looks fine." },
+	});
+
+	// Its whole turn ends before the wait follows.
+	const quick = startRunAgent("quick", ["sh", "-c", `${programStatus("working")}; echo 'Quick answer.'; ${programStatus("done")}; sleep 600`]);
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	assert.equal(core.hc(["get", quick]).turn, 1);
+	assert.deepEqual(await waitForReport(quick, "quick", { env: core.env }), {
+		agent: "quick",
+		terminal: quick,
+		state: "stopped",
+		text: "ended its turn without a report (done)",
+		screen: { text: "Quick answer." },
+	});
+	endAgent(quick);
+
+	const busy = startRunAgent("busy", ["sh", "-c", `${programStatus("working")}; sleep 600`]);
+	const waiting = waitForReport(busy, "busy", { env: core.env, screen: () => Promise.reject(new Error("not_found")) });
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	endAgent(busy);
+	const note = await waiting;
+	assert.equal(note.state, "stopped");
+	assert.match(note.text, /^was (ended|removed) before it reported$/);
+	endAgent(quiet);
+});
+
+test("agent_run's wait ends when it is cancelled", async () => {
+	const slow = startRunAgent("slow");
+	const controller = new AbortController();
+	const waiting = waitForReport(slow, "slow", { env: core.env, signal: controller.signal });
+	controller.abort();
+	await assert.rejects(waiting, /cancelled/);
+	endAgent(slow);
+});
+
 /** The tools a real `pi` with this package gives its model, run with `env`. */
 async function toolsOf(env: NodeJS.ProcessEnv, args: string[] = []): Promise<string[]> {
 	const pi = startPi(env, ["-e", join(ROOT, "test", "fixtures", "tools-probe"), ...args]);
@@ -284,4 +358,13 @@ test("a Pi started with the report marker has agent_report, also under the launc
 	const { argv } = launchCommand(reviewer, undefined, ["pi"], {});
 	const allowlist = argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2);
 	assert.deepEqual(await toolsOf(env, allowlist), [...reviewer.tools!, REPORT_TOOL].sort());
+});
+
+test("an agent whose tools name agent_run has it; Main and other agents do not", async () => {
+	const env = { ...core.env, HC_TERMINAL_ID: main, [REPORT_ENV]: "implementer" };
+	const implementer = findAgent("implementer", [BUILT_IN_AGENTS])!;
+	const { argv } = launchCommand(implementer, undefined, ["pi"], {});
+	const allowlist = argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2);
+	assert.ok((await toolsOf(env, allowlist)).includes(RUN_TOOL));
+	assert.equal((await toolsOf({ ...core.env, HC_TERMINAL_ID: main })).includes(RUN_TOOL), false);
 });

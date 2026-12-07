@@ -39,6 +39,7 @@ Only user paths, commands, state and what proves it: no implementation details.
 - [Picking an agent](./agent-picker.md): `/agent` alone, listing the built-in agents and your own from `~/.agents/agents/` with their descriptions, and starting the one you pick with no task.
 - [One-off agents, --work and skills](./agent-one-off.md): trying an agent with no file on your Pi's model and read-only tools, giving an agent write tools with `--work`, and running a skill in an agent with `/skill:<name>`.
 - [Reports from an agent](./agent-report.md): an agent's report as a one-line note in the Pi that started it and in its model's next prompt, never interrupting a reply or a draft, and a note when an agent stops without one.
+- [An agent starts an agent](./agent-run.md): `agent_run`, an agent handing work to a fresh agent beside it and getting its report back as the answer, one at a time or several at once.
 - [Ending an agent](./agent-end.md): `/agent stop`, closing the agent's pane, and closing the Pi that started it.
 - [The /lab command](./lab.md): hints, the guide, stopping, and checking something in a private lab from Pi, with the evidence it leaves.
 - [The /split command](./split.md): branching a conversation into a new Pi in a new Herdr pane.

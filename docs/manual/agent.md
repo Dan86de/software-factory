@@ -63,5 +63,5 @@ The line for `t<n>` starts `t<n> reviewer -`, then the reviewer's own state, suc
 - The sidebar's agent list folds idle agents into a group the lab cannot open; read the tree from `herdr-app ls`.
 - The new pane narrows the Pi pane: its earlier text stays cut off at the old width.
 - The agent's first answer takes a few seconds after its pane opens.
-- A second agent needs a second agent file: the lab's copy of the package has only `reviewer`, so the step makes `helper` from it in the copy's `agents/` folder.
+- The step makes a second agent, `helper`, from the reviewer's file in the copy's `agents/` folder, so it answers as cheaply as the reviewer: the built-in `implementer` only takes implement-slice tasks.
 - `hc get` takes an agent's name or its terminal address; the Pi pane has no name, so it is read by its address.

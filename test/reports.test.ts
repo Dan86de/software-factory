@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
 	newReportWatch,
+	newRunWatch,
 	type Note,
 	noteLine,
 	onEvent,
@@ -242,4 +243,83 @@ test("a snapshot after missed events stops an agent that went blocked in the gap
 	stopsOf(watch, stopEvents.slice(0, 2));
 	const later = { terminals: [{ ...stopEvents[1].params.data, status: { app: "pi", state: "blocked" } }] };
 	assert.deepEqual(stopsOf(watch, [later]), [{ terminal: "t2", agent: "blocker", why: "blocked" }]);
+});
+
+/**
+ * `agent_run` waits for one agent, `ChangeReviewer` in t7, a child of the implementer t6, which
+ * started it with a task and the label `factory.run`.
+ */
+const RUN_AGENT = { address: "t7", name: "changereviewer", parent: "t6", labels: { "factory.agent": "changereviewer", "factory.run": "agent_run" }, state: "live" };
+const runSnapshot = (status: string | null = null) => ({ terminals: [{ ...RUN_AGENT, status: status && { app: "pi", state: status } }] });
+const doc = (terminal: string, version: number) => ({ method: "event", params: { type: "doc", data: { name: `factory.report.${terminal}`, version } } });
+const ended = (terminal: string, reason: string) => ({ method: "event", params: { type: "finished", terminal, data: { reason } } });
+const removedEvent = (terminal: string) => ({ method: "event", params: { type: "removed", terminal, data: {} } });
+
+test("the Pi that started an agent with agent_run follows no report of it: the tool waits for it", () => {
+	const watch = newReportWatch();
+	assert.deepEqual(onEvent(watch, { method: "event", params: { type: "created", terminal: "t7", data: RUN_AGENT } }), []);
+	assert.deepEqual(onEvent(watch, doc("t7", 1)), []);
+	assert.deepEqual(onEvent(watch, status("t7", "blocked")), []);
+	assert.deepEqual(onEvent(watch, { terminals: [RUN_AGENT] }), []);
+});
+
+test("agent_run's wait reads a report written before it followed: it is the answer, not old news", () => {
+	const watch = newRunWatch("t7", "changereviewer");
+	const reads = readsOf(watch, runSnapshot("working"));
+	assert.deepEqual(reads, [{ terminal: "t7", doc: "factory.report.t7", quiet: false }]);
+	assert.deepEqual(onReport(watch, reads[0], { value: DONE, version: 1 }), { agent: "changereviewer", terminal: "t7", ...DONE });
+});
+
+test("agent_run's wait reads each report document event of its agent, and only of its agent", () => {
+	const watch = newRunWatch("t7", "changereviewer");
+	readsOf(watch, runSnapshot());
+	assert.deepEqual(readsOf(watch, doc("t9", 1)), []);
+	assert.deepEqual(readsOf(watch, doc("t7", 1)), [{ terminal: "t7", doc: "factory.report.t7", quiet: false }]);
+});
+
+test("agent_run's agent that ends its turn without a report stops, but not when Pi says idle before its first turn", () => {
+	const watch = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(stopsOf(watch, [runSnapshot("idle"), status("t7", "idle")]), []);
+	assert.deepEqual(stopsOf(watch, [status("t7", "working"), status("t7", "done")]), [
+		{ terminal: "t7", agent: "changereviewer", why: "ended its turn without a report (done)" },
+	]);
+
+	const cancelled = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(
+		stopsOf(cancelled, [runSnapshot("working"), status("t7", "idle")]).map((stop) => stop.why),
+		["ended its turn without a report (idle)"],
+	);
+});
+
+test("agent_run's agent whose first turn ended before the wait followed stops, as hc counted the turn", () => {
+	const watch = newRunWatch("t7", "changereviewer");
+	const finishedTurn = { terminals: [{ ...RUN_AGENT, status: { app: "pi", state: "idle" }, turn: 1 }] };
+	assert.deepEqual(
+		stopsOf(watch, [finishedTurn]).map((stop) => stop.why),
+		["ended its turn without a report (idle)"],
+	);
+	// Main's own watch counts no turns: its agents wait for the person between them.
+	assert.deepEqual(stopsOf(newReportWatch(), [{ terminals: [{ ...finishedTurn.terminals[0], labels: { "factory.agent": "notes" } }] }]), []);
+});
+
+test("agent_run's agent that reported and then ends its turn does not stop: the report is the answer", () => {
+	const watch = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(stopsOf(watch, [runSnapshot("working"), doc("t7", 1), status("t7", "done")]), []);
+});
+
+test("agent_run's agent that is killed or removed before it reported stops, so the wait ends", () => {
+	const killed = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(
+		stopsOf(killed, [runSnapshot("working"), ended("t7", "killed")]).map((stop) => stop.why),
+		["was ended before it reported"],
+	);
+
+	const removed = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(
+		stopsOf(removed, [runSnapshot("working"), removedEvent("t7")]).map((stop) => stop.why),
+		["was removed before it reported"],
+	);
+
+	const gone = newRunWatch("t7", "changereviewer");
+	assert.deepEqual(stopsOf(gone, [{ terminals: [] }]), [{ terminal: "t7", agent: "changereviewer", why: "was removed before it reported" }]);
 });

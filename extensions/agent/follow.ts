@@ -8,7 +8,7 @@
  * Plain Node: no Pi imports.
  */
 import { type Doc, followEvents, type Following, readDoc, readScreen } from "../herdr/api.ts";
-import { newReportWatch, type Note, noteLine, onEvent, onReport, REPORT_DOC, unreportedNote, type Work } from "./reports.ts";
+import { newReportWatch, newRunWatch, type Note, noteLine, onEvent, onReport, REPORT_DOC, type ReportWatch, reportDoc, unreportedNote, type Work } from "./reports.ts";
 
 /** The wait before following again doubles while `hc events` keeps ending, up to a minute. */
 const RESTART_MS = 2_000;
@@ -29,13 +29,38 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** Follows the reports of `parent`'s agents, calling `onNote` with each new one, until `stop`. */
 export function followReports(parent: string, onNote: (note: Note) => void, options: FollowOptions = {}): Following {
+	return follow(["--children-of", parent, "--doc", `${REPORT_DOC}*`], newReportWatch(), onNote, options);
+}
+
+/**
+ * Waits for the report of the agent `agent` in `terminal`, which started with a task: its report,
+ * or a `stopped` note when it blocks, errors, ends its turn or ends at all without one. A report it
+ * wrote before the wait began counts. `signal` ends the wait with an error.
+ */
+export function waitForReport(terminal: string, agent: string, options: FollowOptions & { signal?: AbortSignal } = {}): Promise<Note> {
+	const { signal, ...rest } = options;
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new Error("cancelled"));
+		let following: Following | undefined;
+		const done = (end: () => void) => {
+			following?.stop();
+			signal?.removeEventListener("abort", cancel);
+			end();
+		};
+		const cancel = () => done(() => reject(new Error("cancelled")));
+		signal?.addEventListener("abort", cancel, { once: true });
+		following = follow(["--terminal", terminal, "--doc", reportDoc(terminal)], newRunWatch(terminal, agent), (note) => done(() => resolve(note)), rest);
+	});
+}
+
+/** Follows `hc events <args>` with `watch`, calling `onNote` with each note, oldest first, until `stop`. */
+function follow(args: string[], watch: ReportWatch, onNote: (note: Note) => void, options: FollowOptions): Following {
 	const {
 		onTrouble = () => {},
 		env = process.env,
 		read: readReport = (doc: string) => readDoc(doc, env),
 		screen: readAgentScreen = (terminal: string) => readScreen(terminal, env),
 	} = options;
-	const watch = newReportWatch();
 	let following: Following | undefined;
 	let restart: NodeJS.Timeout | undefined;
 	let stopped = false;
@@ -65,7 +90,7 @@ export function followReports(parent: string, onNote: (note: Note) => void, opti
 
 	const start = () => {
 		following = followEvents(
-			["--children-of", parent, "--doc", `${REPORT_DOC}*`],
+			args,
 			(record) => {
 				wait = RESTART_MS;
 				for (const work of onEvent(watch, record)) {

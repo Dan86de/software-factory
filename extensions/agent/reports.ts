@@ -11,7 +11,7 @@
  *
  * Plain Node: no Pi imports.
  */
-import { AGENT_LABEL } from "./launch.ts";
+import { AGENT_LABEL, RUN_LABEL } from "./launch.ts";
 
 /** Every report document's name starts with this; the rest is the reporting agent's terminal. */
 export const REPORT_DOC = "factory.report.";
@@ -90,17 +90,45 @@ export interface ReportWatch {
 	owing: Set<string>;
 	/** A first snapshot arrived: later ones follow a gap in the events, and what changed in it is new. */
 	started: boolean;
+	/**
+	 * The one agent `agent_run` waits for, when this watch is that wait's. It counts though `agent_run`
+	 * started it, and it stops as soon as its turn ends, or it ends at all, without a report.
+	 */
+	only?: string;
+	/** Agents seen working since they last owed nothing: a turn that ends after that ended without a report. */
+	worked: Set<string>;
 }
 
-export const newReportWatch = (): ReportWatch => ({ agents: new Map(), seen: new Map(), announced: new Map(), owing: new Set(), started: false });
+/** Main's watch: every agent `/agent` started under it, from the snapshot `hc events` starts with. */
+export const newReportWatch = (): ReportWatch => ({ agents: new Map(), seen: new Map(), announced: new Map(), owing: new Set(), started: false, worked: new Set() });
 
-const labelledAgent = (labels: unknown): string | undefined => {
-	const name = (labels as Record<string, unknown> | null | undefined)?.[AGENT_LABEL];
-	return typeof name === "string" && name ? name : undefined;
-};
+/**
+ * The watch `agent_run` waits with: one agent, which owes a report from its start, as it starts with
+ * a task. Its snapshot is no old news: a report written before the wait followed is the answer.
+ */
+export const newRunWatch = (terminal: string, agent: string): ReportWatch => ({
+	...newReportWatch(),
+	agents: new Map([[terminal, agent]]),
+	owing: new Set([terminal]),
+	started: true,
+	only: terminal,
+});
+
+/** The agent's name, when `terminal` is an agent `watch` follows. */
+function labelledAgent(watch: ReportWatch, terminal: unknown, labels: unknown): string | undefined {
+	const all = labels as Record<string, unknown> | null | undefined;
+	const name = all?.[AGENT_LABEL];
+	if (typeof name !== "string" || !name) return undefined;
+	if (watch.only) return terminal === watch.only ? name : undefined;
+	// `agent_run` waits for that agent's report itself.
+	return all?.[RUN_LABEL] ? undefined : name;
+}
 
 /** The states, as the agent's program reports them, in which an agent that owes a report stopped without one. */
 const STOPPED_STATES = ["blocked", "error"];
+
+/** The states Pi settles in when a turn ends well or is cancelled. */
+const SETTLED_STATES = ["done", "idle"];
 
 /** How a program status says the agent stopped, such as `blocked (Allow bash?)`; undefined while it has not. */
 function statusStop(status: any): string | undefined {
@@ -114,21 +142,33 @@ function statusStop(status: any): string | undefined {
  * How an ended terminal stopped, such as `exited with code 3`; undefined when it was killed, as
  * `/agent stop`, closing its pane and ending Main do: the person ended it, it did not stop.
  */
-function finishStop(finished: any): string | undefined {
+function finishStop(finished: any, waited: boolean): string | undefined {
 	const reason = finished?.reason;
-	if (reason === "killed") return undefined;
+	// `agent_run` still waits for an agent the person ended: tell it.
+	if (reason === "killed") return waited ? "was ended before it reported" : undefined;
 	if (reason === "exited") return finished.exit_code ? `exited with code ${finished.exit_code}` : "exited";
 	return `ended (${typeof reason === "string" ? reason : "unknown"})`;
 }
 
 /** Applies one agent's program status, or its end, and returns the agent when it stopped without a report. */
-function onStateChange(watch: ReportWatch, terminal: string, change: { status?: any; finished?: any }): Unreported[] {
+function onStateChange(watch: ReportWatch, terminal: string, change: { status?: any; finished?: any; turn?: unknown }): Unreported[] {
 	const agent = watch.agents.get(terminal);
 	if (!agent) return [];
-	if (change.status?.state === "working") watch.owing.add(terminal);
-	const why = "finished" in change ? finishStop(change.finished) : statusStop(change.status);
+	const state = change.status?.state;
+	if (state === "working") {
+		watch.owing.add(terminal);
+		watch.worked.add(terminal);
+	}
+	const waited = watch.only === terminal;
+	// hc counts the turns a program finished: a quick agent's first turn can end before the wait follows.
+	if (waited && Number(change.turn) > 0) watch.worked.add(terminal);
+	let why = "finished" in change ? finishStop(change.finished, waited) : statusStop(change.status);
+	// Pi settles on done or idle; for the agent `agent_run` waits for, a turn that ended without a
+	// report is its last, as nobody types the next one. Pi may say idle before its first turn starts.
+	if (!why && waited && watch.worked.has(terminal) && SETTLED_STATES.includes(state)) why = `ended its turn without a report (${state})`;
 	if ("finished" in change || why) {
 		const owed = watch.owing.delete(terminal);
+		watch.worked.delete(terminal);
 		if (owed && why) return [{ terminal, agent, why }];
 	}
 	return [];
@@ -143,13 +183,19 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 	if (Array.isArray(record?.terminals)) {
 		const quiet = !watch.started;
 		watch.started = true;
+		const waitedFor = watch.only && watch.agents.get(watch.only);
 		watch.agents.clear();
 		for (const terminal of record.terminals) {
-			const name = labelledAgent(terminal?.labels);
+			const name = labelledAgent(watch, terminal?.address, terminal?.labels);
 			if (name && typeof terminal.address === "string") watch.agents.set(terminal.address, name);
 		}
 		for (const terminal of watch.seen.keys()) if (!watch.agents.has(terminal)) watch.seen.delete(terminal);
+		// The agent `agent_run` waits for is gone from the snapshot: it ended and was removed in a gap.
+		if (watch.only && waitedFor && !watch.agents.has(watch.only) && watch.owing.delete(watch.only)) {
+			return [{ terminal: watch.only, agent: waitedFor, why: "was removed before it reported" }];
+		}
 		for (const terminal of watch.owing) if (!watch.agents.has(terminal)) watch.owing.delete(terminal);
+		for (const terminal of watch.worked) if (!watch.agents.has(terminal)) watch.worked.delete(terminal);
 		const reads: Work[] = [...watch.agents.keys()].map((terminal) => ({ terminal, doc: reportDoc(terminal), quiet }));
 		// At the start an agent at work owes a report, and one stopped before Main followed is not news.
 		// After a gap, an agent that owed one and stopped in it gets a note.
@@ -159,7 +205,7 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 				if (terminal.status?.state === "working") watch.owing.add(terminal.address);
 				return [];
 			}
-			const change = terminal.state === "live" || !terminal.state ? { status: terminal.status } : { finished: terminal };
+			const change = terminal.state === "live" || !terminal.state ? { status: terminal.status, turn: terminal.turn } : { finished: terminal };
 			return onStateChange(watch, terminal.address, change);
 		});
 		return [...reads, ...stops];
@@ -170,7 +216,7 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 	switch (type) {
 		case "created":
 		case "labels": {
-			const name = labelledAgent(data?.labels);
+			const name = labelledAgent(watch, terminal, data?.labels);
 			if (name) watch.agents.set(terminal, name);
 			else watch.agents.delete(terminal);
 			// An agent owes a report from its start: one that exits before it works stopped too.
@@ -182,12 +228,17 @@ export function onEvent(watch: ReportWatch, record: any): Work[] {
 			return onStateChange(watch, terminal, { status: data?.status });
 		case "finished":
 			return onStateChange(watch, terminal, { finished: data });
-		case "removed":
+		case "removed": {
+			const agent = watch.agents.get(terminal);
+			const owed = watch.owing.has(terminal);
 			watch.agents.delete(terminal);
+			watch.worked.delete(terminal);
 			watch.seen.delete(terminal);
 			watch.announced.delete(terminal);
 			watch.owing.delete(terminal);
-			return [];
+			// Removed before it finished is also an end, which `agent_run` still waits for.
+			return agent && owed && watch.only === terminal ? [{ terminal, agent, why: "was removed before it reported" }] : [];
+		}
 		case "doc": {
 			const name = typeof data?.name === "string" ? data.name : "";
 			const from = name.startsWith(REPORT_DOC) ? name.slice(REPORT_DOC.length) : "";

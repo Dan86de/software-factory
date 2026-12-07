@@ -52,6 +52,7 @@ Build on these before writing new machinery.
 | Know what it is doing | Pi reports its state to Herdr itself (OSC 7501): `working`, `blocked`, `done`, `error`, `idle` |
 | Wait for it | `hc wait <t>`, `hc wait --children all`, `hc events`; never sleep or poll |
 | Talk to it | `hc send <t> <text>` |
+| Ask an agent and wait for the answer | the `agent_run` tool, for agents whose tools name it: the same launcher, `hc events --terminal <t> --doc factory.report.<t>`, then `hc kill` and `hc rm` |
 | Hear its report | the agent's `agent_report` tool writes the hc document `factory.report.<t>`; Main follows `hc events --children-of $HC_TERMINAL_ID --doc 'factory.report.*'` and shows each report as a note, then hands it to Main's next prompt with `pi.sendMessage(..., { deliverAs: "nextTurn" })`, never typed into Main; the same follow hears an agent's `blocked`, `error` and exit, and one that owes a report gets a note and hands over its screen from `hc read` |
 | Read it | `hc read <t>` |
 | Stop it | `hc kill <t>`, then `hc rm <t>`; closing its pane ends it too |
@@ -91,7 +92,7 @@ Agents come from two places, and a later one replaces an earlier one with the sa
 `/agent` with no arguments lists them with their descriptions.
 A project holds no agents: skills reach project specifics through the project's files, so `/agent` reads no `.agents/agents/`, and the skills' file contract stays as it is.
 
-Planned built-ins, each running one skill:
+Built-ins, each running one skill; `reviewer` and `implementer` exist, the rest are planned:
 
 | Agent | Runs | Tools |
 | --- | --- | --- |
@@ -164,8 +165,14 @@ Known gaps:
 2. **How a skill reaches another skill in Pi.**
    The skills say "call the Skill tool"; Pi has no such tool and loads a skill by reading it, or with `/skill:name`.
    Agents composing skills makes this rare, but the convention still needs a Pi answer.
+   For now `implementer` says it in its job: read the named skill's `SKILL.md` and follow it in the same conversation.
 3. **A sandbox for unattended runs.**
    Pi documents Docker, Docker Sandboxes, OpenShell and Gondolin.
    The lab isolates Herdr and Pi but not the filesystem or credentials, so it is not a sandbox.
 4. **Where agents live in a project.**
    `.agents/agents/<name>/` needs a row in the skills' file contract.
+5. **A fresh subagent inside an agent.** Settled: `agent_run`.
+   review-change and prove-change hand their briefs to fresh subagents, and Pi has none.
+   An agent whose tools name `agent_run` starts an agent with the launcher `/agent` uses, as its own hc child in a pane below it, waits for its `agent_report` and gets the report back as the tool's result; then the agent ends.
+   It is labelled `factory.run`, so the caller's Pi shows no note for it.
+   An agent that blocks, errors, ends its turn or is ended without a report comes back as an error with its screen.

@@ -41,6 +41,11 @@ export interface ChildLaunch {
 	env: Record<string, string>;
 	/** hc labels, key to value. */
 	labels?: Record<string, string>;
+	/**
+	 * Where the first child's pane goes beside this terminal's pane: `right` by default, `down` for an
+	 * agent's own helpers, which keep to the agent's column. Later children go below the newest one.
+	 */
+	side?: SplitDirection;
 }
 
 export type ChildResult = { ok: true; terminal: string; pane: string } | { ok: false; error: string };
@@ -154,6 +159,12 @@ export async function sendToChild(exec: Exec, terminal: string, text: string): P
 	return send.code === 0 ? { ok: true } : { ok: false, error: failure(send) };
 }
 
+/** Ends the child `terminal` and removes it, which closes its pane; the error when it did not end. */
+export async function endChildTerminal(exec: Exec, terminal: string): Promise<string | undefined> {
+	const hc = hcPath();
+	return hc ? endTerminal(exec, hc, terminal) : "hc executable not found";
+}
+
 export type EndResult = { ok: true; ended: string[] } | { ok: false; error: string };
 
 /**
@@ -184,11 +195,11 @@ const terminalNumber = (address: string) => Number(/t(\d+)$/.exec(address)?.[1] 
 
 /**
  * Where `parent`'s next child goes in a `herdr-app ls` listing: below the pane of its newest child
- * that has one, so the children stack in one column and `parent` keeps its width, else to the
- * right of `parent`'s own pane. Undefined when `parent` has no pane. `except` is a child to leave
- * out, the one being placed.
+ * that has one, so the children stack in one column and `parent` keeps its width, else on `side`
+ * of `parent`'s own pane. Undefined when `parent` has no pane. `except` is a child to leave out,
+ * the one being placed.
  */
-export function childPlace(listing: any, parent: string, except?: string): ChildPlace | undefined {
+export function childPlace(listing: any, parent: string, except?: string, side: SplitDirection = "right"): ChildPlace | undefined {
 	const own = listedTerminal(listing, parent);
 	if (!own) return undefined;
 	const shown = own.sub_agents
@@ -196,7 +207,7 @@ export function childPlace(listing: any, parent: string, except?: string): Child
 		.map((child) => ({ child, pane: listedTerminal(listing, child)?.pane }))
 		.filter((entry): entry is { child: string; pane: string } => entry.pane !== undefined)
 		.sort((a, b) => terminalNumber(b.child) - terminalNumber(a.child));
-	return shown.length ? { pane: shown[0].pane, side: "down" } : { pane: own.pane, side: "right" };
+	return shown.length ? { pane: shown[0].pane, side: "down" } : { pane: own.pane, side };
 }
 
 /**
@@ -235,7 +246,7 @@ export async function openChild(exec: Exec, launch: ChildLaunch): Promise<ChildR
 	// terminal.keep needs the window to know the terminal, and places it beside the focused pane.
 	const place = await waitFor(async () => {
 		const now = await listing();
-		return listedTerminal(now, parent)?.sub_agents.includes(terminal) ? childPlace(now, parent, terminal) : undefined;
+		return listedTerminal(now, parent)?.sub_agents.includes(terminal) ? childPlace(now, parent, terminal, launch.side) : undefined;
 	});
 	if (!place) return end(`${terminal} started, but Herdr did not list it within ${HERDR_WAIT_MS / 1000}s`);
 	await exec(app, ["do", "pane.focus", JSON.stringify({ pane: place.pane })], OPTIONS);

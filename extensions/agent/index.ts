@@ -28,6 +28,9 @@
  * starts nothing. An agent that goes blocked, errors or exits without reporting makes a note such
  * as `reviewer stopped without a report: blocked` the same way, and its screen reaches the model.
  *
+ * An agent may also start agents of its own with `agent_run`, when its tools name it: the tool
+ * starts the agent in a pane below its own, waits for its report, returns it and ends the agent.
+ *
  * Usage: /agent | /agent [--work] <name> [task] | /agent [--work] <Name> <job> | /agent stop <name>
  */
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
@@ -39,8 +42,9 @@ import { currentPiCommand, detectHerdr, piEnv } from "../herdr/herdr.ts";
 import { AGENT_DIRS, type AgentDefinition, agentName, findAgent, isOneOffName, listAgents, oneOffAgent, STOP, USER_AGENTS } from "./agents.ts";
 import { parseArgs, WORK } from "./args.ts";
 import { followReports } from "./follow.ts";
-import { AGENT_LABEL, agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL } from "./launch.ts";
+import { AGENT_LABEL, agentLabels, launchCommand, REPORT_ENV, REPORT_TOOL, RUN_TOOL } from "./launch.ts";
 import { type Note, noteParts, type Report, REPORT_STATES, reportDoc, reportMessage } from "./reports.ts";
+import { runAgent, runResult } from "./run.ts";
 
 const EXAMPLE = "e.g. /agent reviewer review the last commit";
 const USAGE = `Usage: /agent [--work] <name> [task], ${EXAMPLE}; /agent alone picks an agent; /agent [--work] <Name> <job> starts a one-off agent; /agent stop <name> ends it`;
@@ -126,6 +130,53 @@ export default function (pi: ExtensionAPI) {
 				const report: Report = { state: params.state, text: params.text };
 				await writeDoc(reportDoc(terminal), report);
 				return { content: [{ type: "text", text: "Reported: it shows as a note in the Pi that started you, and reaches its model with the next prompt there." }], details: {} };
+			},
+		});
+
+		pi.registerTool({
+			name: RUN_TOOL,
+			label: "Run agent",
+			description: [
+				"Start a fresh agent on a task and wait for its report, which comes back as this tool's result; the agent then ends.",
+				"Use it when a skill asks for a fresh subagent, or for work that must not share your context.",
+				"The agent knows nothing of your conversation and returns only its report: the task must hold everything it needs, with absolute paths, and say what to put in the report.",
+				"agent is an agent file's name, such as reviewer, or a one-off agent's name with a capital letter first, such as Prover, which runs on your model with read-only tools.",
+				"work adds write, edit and bash to its tools.",
+				"Several calls in one message run at once; each needs its own name.",
+				"It may take many minutes. An agent that stops without a report comes back as an error with its screen.",
+			].join(" "),
+			promptSnippet: "Start a fresh agent on a task and get its report back",
+			parameters: Type.Object({
+				agent: Type.String({ description: "An agent file's name, such as reviewer, or a one-off agent's name with a capital letter first, such as Prover." }),
+				task: Type.String({ description: "Its first message: everything it needs, and what to put in its report." }),
+				work: Type.Optional(Type.Boolean({ description: "Add write, edit and bash to its tools." })),
+			}),
+			// A task is a whole brief: folded, the call shows the agent and the task's first line.
+			renderCall(args, theme, context) {
+				const head = `${theme.fg("toolTitle", theme.bold(RUN_TOOL))} ${theme.fg("accent", String(args.agent ?? ""))}${args.work ? theme.fg("muted", " with write, edit and bash") : ""}`;
+				const task = String(args.task ?? "").trim();
+				if (context.expanded) return new Text(task ? `${head}\n${theme.fg("dim", task)}` : head, 0, 0);
+				const first = task.split("\n", 1)[0] ?? "";
+				const more = task.includes("\n") ? theme.fg("muted", ` (${task.split("\n").length} lines)`) : "";
+				return {
+					render: (width) => [truncateToWidth(head, width), ...(first ? [truncateToWidth(`${theme.fg("dim", first)}${more}`, width)] : [])],
+					invalidate() {},
+				};
+			},
+			async execute(_call, params, signal, onUpdate, ctx) {
+				if (detectHerdr() !== "app") throw new Error("agent_run starts agents in panes of the Herdr app, and this Pi is not in one.");
+				const note = await runAgent(params, {
+					exec: pi.exec.bind(pi),
+					dirs: AGENT_DIRS,
+					cwd: ctx.cwd,
+					model: ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
+					pi: currentPiCommand(),
+					env: piEnv(),
+					signal,
+					onStarted: (name, terminal) =>
+						onUpdate?.({ content: [{ type: "text", text: `${name} is working beside you as ${terminal}; waiting for its report.` }], details: {} }),
+				});
+				return { content: [{ type: "text", text: runResult(note) }], details: {} };
 			},
 		});
 	}

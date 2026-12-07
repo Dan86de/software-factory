@@ -65,6 +65,8 @@ test("childPlace puts the first child right of its parent, and the next ones bel
 	});
 	// The child being placed has no pane yet.
 	assert.deepEqual(childPlace(listing(["t2"]), "t1", "t2"), { pane: "p1", side: "right" });
+	// An agent's own helpers keep to its column: the first goes below it.
+	assert.deepEqual(childPlace(listing(["t2"]), "t1", "t2", "down"), { pane: "p1", side: "down" });
 	// The newest child with a pane, by terminal number: t10 started after t9; t12 has no pane, and t11 is the one being placed.
 	const three = listing(["t9", "t10", "t12", "t11"], { terminal: "t9", pane: "p9" }, { terminal: "t10", pane: "p10" }, { terminal: "t12", pane: null }, { terminal: "t11", pane: "p11" });
 	assert.deepEqual(childPlace(three, "t1", "t11"), { pane: "p10", side: "down" });
